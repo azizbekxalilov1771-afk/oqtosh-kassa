@@ -7,6 +7,12 @@ import { el, formatPrice } from './common.js';
 // Ranglar: bo'sh — oddiy, band — sariq, hisob cheki chiqqan — yashil (stolda ofitsiant ismi),
 // Mison kassasining o'zida ochilgan hisob — ko'k (bosilsa, Mison'dagi hisob ko'rinadi; to'lov Mison kassasida).
 export const OPEN = 'open';
+export const ALL = 'all'; // Mison ko'rinishi: "Hammasi" — barcha zallar stollari
+// "Стол 5" → "5", "Kabina 12a" → "12a"; raqamsiz nom — o'zi
+export const shortNo = (name) => {
+  const m = String(name || '').match(/(\d+[a-zA-Zа-яА-Я]?)\s*$/);
+  return m ? m[1] : String(name || '');
+};
 
 const busyOf = (t) => Boolean(t.tab || t.mison);
 
@@ -27,7 +33,13 @@ export function openTotals(data) {
   return { count: uniq.length + misonOnly.length, sum: uniq.reduce((s, t) => s + t.total, 0) + misonSum, mison: misonOnly.length };
 }
 
-export function pickKey(data, key) {
+export function pickKey(data, key, look = 'classic', by = 'hall') {
+  if (look === 'mison') {
+    if (key === ALL) return ALL;
+    if (by === 'waiter') return waiterGroups(data).some((g) => g.key === key) ? key : ALL;
+    if (data.halls.some((h) => String(h.id) === String(key))) return String(key);
+    return data.halls[0] ? String(data.halls[0].id) : ALL;
+  }
   if (key === OPEN) return OPEN;
   if (data.halls.some((h) => String(h.id) === String(key))) return String(key);
   return data.halls[0] ? String(data.halls[0].id) : OPEN;
@@ -81,7 +93,79 @@ el('span', { className: `floor-waiter${t.mison.waiterName ? '' : ' is-none'}`, t
 el('span', { className: 'floor-mison-tag', textContent: `Mison${t.mison.openedAt ? ` · ${since(t.mison.openedAt)}` : ''}` }),
 showHall && t.hall ? el('span', { className: 'floor-hall-tag', textContent: t.hall }) : '');
 
-export function floorLayout({ data, key, tableBtn, onKey }) {
+/* ───────── Mison ko'rinishi (kassa va ofitsiant kompyuter/planshetda) ─────────
+   Chapda: "Hammasi" va zallar (chapdagi kvadratda band stollar soni), o'ngda: stollar — katta raqam,
+   band stol ko'k (pastida ofitsiant ismi), chek chiqqani qizil. Ofitsiantlar bo'yicha ham ko'rish mumkin. */
+const waiterOf = (t) => t.tab?.waiterName || t.mison?.waiterName || '';
+function waiterGroups(data) {
+  const map = new Map();
+  for (const t of busyTables(data)) {
+    const name = waiterOf(t) || 'Ofitsiantsiz';
+    if (!map.has(name)) map.set(name, []);
+    map.get(name).push(t);
+  }
+  return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0], 'ru')).map(([name, tables]) => ({ key: `w:${name}`, name, tables }));
+}
+// sarlavha uchun: tanlangan zal / ofitsiant nomi
+export function floorTitle(data, key, by = 'hall') {
+  const k = pickKey(data, key, 'mison', by);
+  if (k === ALL) return 'Hammasi';
+  if (by === 'waiter') return waiterGroups(data).find((g) => g.key === k)?.name || '';
+  return data.halls.find((h) => String(h.id) === k)?.name || '';
+}
+// stol plitkasi: katta raqam, band bo'lsa pastida ofitsiant; to'liq nomi ekranni o'quvchi va qidiruv uchun
+export function numTile(t, { onclick, cls = '', waiter = '', hall = '', title = '', badges = [] } = {}) {
+  const busy = Boolean(t.tab || t.mison);
+  return el('button', { type: 'button', className: `floor-table mt${busy ? ' is-busy' : ''}${cls}`, title: title || t.name, onclick },
+    el('span', { className: 'visually-hidden', textContent: `${t.name}${hall ? ` (${hall})` : ''}` }),
+    hall ? el('span', { className: 'mt-hall', ariaHidden: 'true', textContent: hall }) : '',
+    el('span', { className: 'mt-no', ariaHidden: 'true', textContent: shortNo(t.name) }),
+    ...badges,
+    busy ? el('span', { className: `mt-waiter${waiter ? '' : ' is-none'}`, textContent: waiter || '—' }) : '');
+}
+const misonOnlyTile = (t, data, hall) => numTile(t, {
+  onclick: () => openMisonBill(t, data), cls: ' is-mison', waiter: t.mison.waiterName || '', hall,
+  title: `${t.name} — Mison kassasida ochilgan hisob${t.mison.total ? ` · ${formatPrice(t.mison.total)}` : ''}`,
+});
+function misonFloor({ data, key, tableBtn, onKey, by }) {
+  const k = pickKey(data, key, 'mison', by);
+  const busy = busyTables(data);
+  const tile = (t, hall = '') => (!t.tab && t.mison ? misonOnlyTile(t, data, hall) : tableBtn(t, hall));
+  const row = (rk, name, n) => {
+    const on = rk === k;
+    return el('button', { type: 'button', role: 'tab', className: `floor-hall-btn fh-row${on ? ' is-on' : ''}`, ariaSelected: String(on), onclick: () => onKey(rk) },
+      el('span', { className: 'fh-n', textContent: n }), el('span', { className: 'fh-name', textContent: name }));
+  };
+  let rows;
+  let content;
+  const empty = (text) => [el('p', { className: 'empty-line', textContent: text })];
+  if (by === 'waiter') {
+    const groups = waiterGroups(data);
+    rows = [row(ALL, 'Hammasi', busy.length), ...groups.map((g) => row(g.key, g.name, g.tables.length))];
+    const list = k === ALL ? busy : groups.find((g) => g.key === k)?.tables || [];
+    content = list.length ? list.map((t) => tile(t, t.hall || '')) : empty('Hozir band stol yo‘q.');
+  } else {
+    rows = [row(ALL, 'Hammasi', busy.length), ...data.halls.map((h) => row(String(h.id), h.name, h.tables.filter(busyOf).length))];
+    if (k === ALL) {
+      content = data.halls.flatMap((h) => (h.tables.length ? [el('h3', { className: 'mt-sub', textContent: h.name }), ...h.tables.map((t) => tile(t))] : []));
+      // zalga bog'lanmagan ochiq hisoblar (saboy va h.k.)
+      const loose = busy.filter((t) => t.loose);
+      if (loose.length) content.push(el('h3', { className: 'mt-sub', textContent: 'Boshqa hisoblar' }), ...loose.map((t) => tile(t)));
+      if (!content.length) content = empty('Stollar hali kiritilmagan.');
+    } else {
+      const h = data.halls.find((x) => String(x.id) === k);
+      content = h?.tables.length ? h.tables.map((t) => tile(t)) : empty('Bu zalda stol yo‘q.');
+    }
+  }
+  const side = el('nav', { className: 'floor-halls fh', role: 'tablist', ariaLabel: by === 'waiter' ? 'Ofitsiantlar' : 'Zallar', ariaOrientation: 'vertical' }, rows);
+  const note = misonNote(data);
+  return el('div', { className: 'floor2 is-mison' }, side, el('div', { className: 'floor2-main' },
+    note && note.classList.contains('is-bad') ? note : '',
+    el('div', { className: 'floor-grid mt-grid', role: 'tabpanel' }, content)));
+}
+
+export function floorLayout({ data, key, tableBtn, onKey, look = 'classic', by = 'hall' }) {
+  if (look === 'mison') return misonFloor({ data, key, tableBtn, onKey, by });
   const busy = busyTables(data);
   const k = pickKey(data, key);
   const tile = (t) => {
@@ -114,6 +198,12 @@ export function floorLayout({ data, key, tableBtn, onKey }) {
   const legend = el('p', { className: 'floor-legend', ariaHidden: 'true' },
     el('span', { className: 'lg is-free', textContent: 'Bo‘sh' }), el('span', { className: 'lg is-busy', textContent: 'Band' }), el('span', { className: 'lg is-billed', textContent: 'Chek chiqqan' }),
     data.mison ? el('span', { className: 'lg is-mison', textContent: 'Mison kassasida' }) : '');
+  // telefonda zallar gorizontal qator: tanlangan zal (oxirgisi bo'lsa ham) ko'rinib tursin
+  requestAnimationFrame(() => {
+    const on = side.querySelector('.is-on');
+    if (!on || !side.isConnected || side.scrollWidth <= side.clientWidth) return;
+    if (on.offsetLeft < side.scrollLeft || on.offsetLeft + on.offsetWidth > side.scrollLeft + side.clientWidth) side.scrollLeft = Math.max(0, on.offsetLeft - 16);
+  });
   return el('div', { className: 'floor2' }, side, el('div', { className: 'floor2-main' },
     el('div', { className: 'floor2-head' }, el('h2', { className: 'list-head', textContent: title }), legend),
     misonNote(data), grid));

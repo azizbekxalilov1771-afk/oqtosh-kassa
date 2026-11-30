@@ -3,6 +3,7 @@ import { getDb } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
 import { listStaff, STAFF_ROLES } from './customers.js';
 import { normalizeRange } from './owner.js';
+import { expensesByWorker, allWorkers } from './staffexp.js';
 
 // Xodimlar ish haqi: stavka (lavozim bo'yicha standart + har bir xodimga alohida) va davr bo'yicha hisob.
 //   settings/wages  { roles: { waiter: Rate, cashier: Rate, courier: Rate, storekeeper: Rate }, staff: { 'tg:ID': Rate } }
@@ -10,7 +11,7 @@ import { normalizeRange } from './owner.js';
 // Ishlagan kun — xodim shu kuni buyurtma qabul qilgan/yozgan, hisob yopgan, stolga xizmat qilgan yoki yetkazgan kun.
 // Ofitsiant foizi odatda xizmat haqidan (base: 'service') — "obslujivanie"ning ulushi; savdodan ham bo'lishi mumkin.
 
-const ROLE_LABEL = { waiter: 'Ofitsiant', cashier: 'Kassir', courier: 'Kuryer', storekeeper: 'Omborchi' };
+const ROLE_LABEL = { waiter: 'Ofitsiant', cashier: 'Kassir', courier: 'Kuryer', storekeeper: 'Omborchi', cook: 'Oshpaz' };
 const ZERO = { daily: 0, pct: 0, base: 'service', perDelivery: 0 };
 const money = (v) => {
   const n = Math.round(Number(String(v ?? '').replace(/\s/g, '')) || 0);
@@ -52,7 +53,7 @@ export async function wageReport(q = {}) {
   const { from, to, days: n } = normalizeRange(q);
   const db = await getDb();
   if (!db) throw new AppError(503, 'Ma’lumotlar bazasi ulanmagan.');
-  const [rates, staff] = await Promise.all([getWageRates(), listStaff()]);
+  const [rates, staff, taken, workers] = await Promise.all([getWageRates(), listStaff(), expensesByWorker(from, to), allWorkers().catch(() => [])]);
   const rows = new Map();
   const rowOf = (id, name = '', role = '') => {
     if (!id) return null;
@@ -62,6 +63,9 @@ export async function wageReport(q = {}) {
     return r;
   };
   for (const s of staff) rowOf(`tg:${s.id}`, s.name || s.phone || 'Xodim', s.role);
+  // kassaga kirmaydigan ishchilar (oshpaz, shashlikchi…) — olgan narsasi bo'lsa ro'yxatda
+  const position = new Map(workers.map((w) => [w.id, w.position]));
+  for (const [id, t] of taken) rowOf(id, t.name, '');
 
   for (let i = 0, day = from; i < n; i++, day = addDays(day, 1)) {
     const [tabs, orders] = await Promise.all([
@@ -112,12 +116,17 @@ export async function wageReport(q = {}) {
     return {
       id: r.id, name: r.name || 'Xodim', role: r.role, roleLabel: ROLE_LABEL[r.role] || '', days, tabs: r.tabs, sales: r.sales, service: r.service,
       orders: r.orders, closed: r.closed, deliveries: r.deliveries, rate, ownRate: Boolean(own), fromDays, fromPct, fromDel, earned: fromDays + fromPct + fromDel,
+      // ishchi olgan narsalar (ovqat, sigaret, avans) — ish haqidan ushlanadi
+      taken: taken.get(r.id)?.total || 0, position: position.get(r.id) || ROLE_LABEL[r.role] || '',
+      toPay: fromDays + fromPct + fromDel - (taken.get(r.id)?.total || 0),
     };
-  }).filter((r) => r.role || r.days).sort((a, b) => b.earned - a.earned || b.sales - a.sales || a.name.localeCompare(b.name));
+  }).filter((r) => r.role || r.days || r.taken).sort((a, b) => b.earned - a.earned || b.sales - a.sales || a.name.localeCompare(b.name));
   return {
     range: { from, to, days: n },
     rows: out,
     total: out.reduce((s, r) => s + r.earned, 0),
+    taken: out.reduce((s, r) => s + r.taken, 0),
+    toPay: out.reduce((s, r) => s + r.toPay, 0),
     unset: out.filter((r) => r.role && isZero(r.rate)).length,
   };
 }

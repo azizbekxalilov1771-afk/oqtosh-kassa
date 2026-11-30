@@ -227,8 +227,10 @@ body.staff-app.ombor-app { --pos-accent: #6a4ff0; --pos-accent-hi: #7b61ff; --po
   .staff-app .floor-hall-btn { min-height: 88px; font-size: 19px; }
 }
 @media (max-width: 720px) {
-  .staff-app .floor2 { grid-template-columns: 112px minmax(0, 1fr); gap: 10px; }
-  .staff-app .floor-hall-btn { min-height: 72px; font-size: 15px; padding: 8px 10px; }
+  .staff-app .floor2 { display: block; gap: 0; }
+  .staff-app .floor-halls { gap: 8px; }
+  .staff-app .floor-hall-btn { min-height: 52px; font-size: 15px; padding: 8px 14px; white-space: nowrap; }
+  .staff-app .floor-hall-n { min-width: 0; padding: 2px 8px; }
   .staff-app .floor-table { min-height: 104px; }
   .staff-app .floor-name { font-size: 1.25rem; }
 }
@@ -647,7 +649,12 @@ body.staff-app {
 }
 .void-pick-row:hover { border-color: var(--anor); }
 .void-pick-qty { font-variant-numeric: tabular-nums; color: var(--ink-soft, #b8c6da); }
-.void-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.void-pick-name { grid-area: n; min-width: 0; overflow-wrap: anywhere; line-height: 1.25; } /* uzun nom to‘liq ko‘rinsin (qisqartirilmasin) */
+/* telefonda ham nom keng joy olsin: narx nom ostida (avval 360px ekranda nom bir harf enida qolib, harflar ustun bo'lib ketardi) */
+.void-pick-row { grid-template-columns: auto minmax(0, 1fr) 40px; grid-template-areas: "q n x" "q s x"; row-gap: 2px; }
+.void-pick-qty { grid-area: q; min-width: 44px; }
+.void-pick-sum { grid-area: s; font-size: 14px; color: var(--muted); }
+.void-pick-x { grid-area: x; }
 .void-pick-sum { font-variant-numeric: tabular-nums; }
 .void-pick-x { display: grid; place-items: center; width: 40px; height: 40px; border-radius: 10px; background: rgb(var(--bad-rgb) / .2); color: #ffb3b3; font-size: 24px; font-weight: 700; }
 
@@ -685,3 +692,495 @@ body.staff-app {
 .waiter-alerts { display: grid; gap: 10px; margin-bottom: 14px; }
 .waiter-alerts[hidden] { display: none; }
 .waiter-alerts .staff-list:empty { display: none; }
+
+/* ───────── 👷 Ishchilar xarajati ───────── */
+.staff-app .worker-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px; margin-top: 12px; }
+.staff-app .worker-card { display: grid; gap: 4px; padding: 14px; border-radius: 16px; border: 1px solid var(--line); background: var(--plate-hi); color: inherit; text-decoration: none; }
+.staff-app .worker-card:hover, .staff-app .worker-card:focus-visible { border-color: var(--gold, #e5a33e); }
+.staff-app .worker-card.is-zero .worker-sum { color: var(--muted); }
+.staff-app .worker-name { font-size: 17px; }
+.staff-app .worker-pos { color: var(--muted); font-size: 13px; font-weight: 500; }
+.staff-app .worker-sum { font-size: 20px; font-variant-numeric: tabular-nums; }
+.staff-app .worker-hist { display: grid; gap: 8px; margin-top: 12px; }
+.staff-app .worker-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 14px; border: 1px solid var(--line); background: var(--plate-hi); }
+.staff-app .worker-row-main { display: grid; gap: 3px; min-width: 0; }
+.staff-app .worker-row-sum { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.staff-app .expense-dialog { width: min(560px, calc(100vw - 24px)); }
+.staff-app .exp-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 6px; max-height: 34vh; overflow: auto; margin: 10px 0; }
+.staff-app .exp-item { display: grid; gap: 2px; text-align: left; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--plate-hi); color: inherit; font: inherit; font-size: 14px; cursor: pointer; }
+.staff-app .exp-item small { color: var(--muted); }
+.staff-app .exp-chosen { display: grid; gap: 6px; }
+.staff-app .exp-chosen:empty { display: none; }
+.staff-app .exp-line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.staff-app .exp-line .num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.staff-app .exp-qty { display: inline-flex; align-items: center; gap: 8px; }
+.staff-app .exp-qty button { width: 34px; height: 34px; border-radius: 10px; border: 1px solid var(--line); background: var(--plate-hi); color: inherit; font-size: 18px; cursor: pointer; }
+.staff-app .exp-cash { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); gap: 8px; margin-top: 10px; }
+.staff-app .exp-cash .pay-row { min-width: 0; }
+.staff-app .exp-cash input { min-width: 0; width: 100%; box-sizing: border-box; }
+.staff-app .expense-dialog .search-input { width: 100%; box-sizing: border-box; }
+.staff-app .exp-sum { display: flex; justify-content: space-between; align-items: baseline; margin: 12px 0 6px; }
+.staff-app .exp-total { font-size: 22px; font-variant-numeric: tabular-nums; }
+.staff-app .k-wage-table .is-bad { color: #ff9b9b; }
+@media (max-width: 640px) { .staff-app .exp-cash { grid-template-columns: 1fr; } }
+
+/* Kassa telefonda: 5 ta bo'lim (Stollar, Yetkazish, Smena, Tarix, Sozlamalar) bir qatorga sig'sin */
+@media (max-width: 760px) {
+  .kassa-app .app-tabs { gap: 4px; }
+  .kassa-app .app-tabs a { min-width: 0; padding: 5px 1px; font-size: 11.5px; letter-spacing: -.1px; }
+  .kassa-app .app-tabs a span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+}
+
+/* Chek raqami va qayta ochish */
+.k-pay-meta .is-check { background: var(--cobalt); color: #fff; font-weight: 800; }
+.k-reopened { white-space: pre-line; margin: 6px 0 0; }
+.k-closed { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+.k-closed .notice { flex: 1 1 260px; margin: 0; }
+.btn-reopen { min-height: 56px; padding: 0 22px; font-weight: 800; background: #2a3d5c; border-color: #3d5a86; }
+.tab-card.is-cancelled .tab-card-total { text-decoration: line-through; opacity: .7; }
+
+/* Telefonda savat qatorlari ixcham — yozilayotgan buyurtma ko'proq ko'rinadi */
+@media (max-width: 760px) {
+  .staff-app .pos-line { padding: 7px 8px 7px 11px; gap: 4px 8px; }
+  .staff-app .pos-line-main strong { font-size: 14px; }
+  .staff-app .pos-qty button { width: 38px; height: 38px; font-size: 1.3rem; }
+  .staff-app .pos-qty span { min-width: 20px; }
+  .staff-app .pos-x { width: 30px; height: 30px; }
+  /* "✎ Izoh" o'rniga faqat belgi — joy tejaydi */
+  .pos-note-btn { min-width: 38px; width: 38px; height: 38px; padding: 0; font-size: 0; }
+  .pos-note-btn::before { content: '✎'; font-size: 1.05rem; }
+  .pos-line.has-note .pos-note-btn::before { content: '✎'; }
+  .pos-line-note { font-size: 12.5px; }
+}
+
+/* ═══ "⋮ Amallar" — zakas oynasidagi amallar menyusi (ofitsiant va kassa) ═══ */
+dialog.ta-dlg { width: min(560px, calc(100vw - 16px)); max-height: calc(100dvh - 16px); display: none; }
+dialog.ta-dlg[open] { display: flex; flex-direction: column; }
+.ta-dlg .k-dlg-head { flex: none; }
+.ta-dlg .k-dlg-head h2 { flex: 1; min-width: 0; font-size: 1.1rem; overflow-wrap: anywhere; }
+.ta-dlg:has(.split-box) { width: min(720px, calc(100vw - 16px)); }
+.ta-body { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 22px; }
+.ta-back { width: 48px; height: 48px; flex: none; border: 0; border-radius: 10px; background: var(--stone-deep); color: var(--ink); font: 700 1.4rem var(--body); cursor: pointer; }
+.ta-group { display: grid; gap: 6px; }
+.ta-group + .ta-group { margin-top: 6px; }
+.ta-group-h { margin: 0; font: 700 12px/1.2 var(--body); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+.ta-list { display: grid; border: 1px solid var(--line); border-radius: 12px; overflow: hidden; background: var(--stone); }
+.ta-row { display: flex; align-items: center; gap: 12px; min-height: 56px; padding: 6px 12px 6px 10px; border: 0; background: transparent; color: var(--ink); font: 600 16px/1.25 var(--body); text-align: left; cursor: pointer; }
+.ta-row + .ta-row { border-top: 1px solid var(--line); }
+.ta-row:hover { background: rgb(var(--accent-rgb) / .12); }
+.ta-row:active { background: rgb(var(--accent-rgb) / .22); }
+.ta-ico { width: 38px; height: 38px; flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--stone-deep); font: 700 18px/1 var(--body); }
+.ta-label { flex: 1; min-width: 0; }
+.ta-val { max-width: 45%; color: var(--muted); font-weight: 500; font-size: 14px; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ta-chev { color: var(--muted); font-size: 22px; line-height: 1; }
+.ta-row.is-locked, .ta-row.is-off { color: var(--muted); }
+.ta-row.is-locked .ta-ico, .ta-row.is-off .ta-ico { opacity: .5; }
+.ta-tip { margin: 4px 0 0; padding: 10px 14px; border-radius: 10px; background: rgb(var(--warn-rgb) / .12); border: 1px solid rgb(var(--warn-rgb) / .4); font-size: 14px; }
+.ta-now { margin: 0; font-weight: 700; }
+.ta-stepper { display: flex; align-items: center; justify-content: center; gap: 18px; }
+.ta-stepper button { width: 64px; height: 64px; border-radius: 14px; border: 1px solid var(--line); background: var(--stone-deep); color: var(--ink); font: 700 1.8rem var(--body); cursor: pointer; }
+.ta-num { min-width: 72px; text-align: center; font: 800 2.4rem/1 var(--body); font-variant-numeric: tabular-nums; }
+.ta-halls { display: grid; gap: 10px; }
+.ta-hall { margin: 0 0 6px; font-size: 13px; color: var(--muted); }
+.ta-tables { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 8px; }
+.ta-table { display: grid; gap: 2px; min-height: 64px; padding: 8px; border-radius: 12px; border: 1px solid var(--line); background: var(--stone-deep); color: var(--ink); text-align: center; cursor: pointer; }
+.ta-table strong { font-size: 16px; }
+.ta-table small { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.ta-table.is-busy { border-color: rgb(var(--warn-rgb) / .55); }
+.ta-table[aria-pressed="true"] { border-color: var(--cobalt); background: rgb(var(--accent-rgb) / .3); box-shadow: 0 0 0 2px var(--cobalt) inset; }
+.ta-pick { display: grid; gap: 6px; }
+.ta-opt { display: grid; gap: 2px; min-height: 56px; padding: 8px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--stone-deep); color: var(--ink); text-align: left; cursor: pointer; }
+.ta-opt small { color: var(--muted); }
+.ta-opt.is-on { border-color: var(--cobalt); background: rgb(var(--accent-rgb) / .2); cursor: default; }
+.ta-seg { flex-wrap: nowrap; }
+.ta-seg button { flex: 1; }
+.ta-hist { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+.ta-ev { display: grid; grid-template-columns: 52px 1fr; gap: 10px; padding: 8px 4px; border-bottom: 1px solid var(--line); font-size: 15px; }
+.ta-ev time { color: var(--muted); font-variant-numeric: tabular-nums; }
+.ta-ev small { display: block; color: var(--muted); font-size: 13px; }
+.ta-ev.is-void, .ta-ev.is-cancel, .ta-ev.is-reject { color: #ff9b9b; }
+.ta-ev.is-reopen, .ta-ev.is-restore { color: #ffd08a; }
+.ta-search { width: 100%; box-sizing: border-box; }
+.ta-stop { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
+.ta-stop-row { display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--stone); }
+.ta-stop-row.is-stop { border-color: rgb(var(--bad-rgb) / .55); background: rgb(var(--bad-rgb) / .1); }
+.ta-stop-name { flex: 1; min-width: 0; display: grid; }
+.ta-stop-name small { color: var(--muted); font-size: 12px; }
+.ta-stop .btn { min-height: 44px; min-width: 110px; }
+.ta-stop .btn.ta-on { background: var(--ishkor); border-color: var(--ishkor); color: #fff; }
+.ta-dlg .ctl textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+/* ofitsiant: hisob ostidagi panel (Amallar · Oshxonaga izoh · Chekka izoh) */
+.ta-bar { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0; }
+.ta-bar .btn { flex: 1 1 140px; min-height: 52px; }
+.ta-bar .ta-bar-main { flex-basis: 100%; }
+.ta-bar .ta-bar-main b { font-size: 1.3em; }
+.ta-note-line { margin: 6px 0 0; color: var(--ink); font-size: 15px; }
+.k-pay-meta .is-note { color: var(--ink); }
+/* buyurtma yozish oynasi sarlavhasidagi "⋮ Amallar" */
+.pos-head h2 { flex: 1; min-width: 0; }
+.pos-actions-btn { display: inline-flex; align-items: center; gap: 6px; min-height: 48px; padding: 0 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--stone-deep); color: var(--ink); font: 700 15px var(--body); cursor: pointer; }
+.pos-actions-btn b { font-size: 1.3rem; line-height: 1; }
+@media (max-width: 520px) {
+  .pos-actions-btn span { display: none; }
+  .pos-actions-btn { min-width: 48px; justify-content: center; padding: 0; }
+  .ta-row { font-size: 15px; }
+  .ta-val { max-width: 38%; }
+}
+/* "hamma taom 1 kg": og'irlik yozuvi — bosilsa istalgan og'irlikni yozish oynasi */
+.staff-app .pos-qty-kgbox button.pos-qty-kg { width: auto; min-width: 76px; height: 44px; padding: 0 8px; border: 1px dashed rgb(var(--accent-rgb) / .7); border-radius: 10px; background: rgb(var(--accent-rgb) / .12); color: var(--ink); font: 700 15px/1 var(--body); font-variant-numeric: tabular-nums; }
+.pos-kg-dlg .pos-chips { margin-bottom: 12px; }
+@media (max-width: 760px) { .staff-app .pos-qty-kgbox button.pos-qty-kg { height: 38px; min-width: 68px; font-size: 14px; } }
+/* ofitsiant: yozilgan chekdan taomni o'chirish */
+.line-del { border-color: rgb(var(--bad-rgb) / .55); color: #ff9b9b; }
+.ta-bar .ta-bar-del { border-color: rgb(var(--bad-rgb) / .55); color: #ffb3b3; }
+.staff-app .void-dialog .btn-danger { background: #c2412d; border-color: #c2412d; color: #fff; }
+/* kg oynasi: summa bilan yozish ("100 000 so'mlik") */
+.pos-kg-hint { margin: 0 0 10px; }
+.pos-line-amount { color: var(--gold-soft); font-weight: 700; }
+.qty-sum-row { display: grid; gap: 6px; }
+.qty-dialog .qty-sum-input { width: 100%; box-sizing: border-box; }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Ofitsiant — kompyuter / katta planshet (≥900px): och rangli, Mison POS kabi.
+   Zallar chapda (soni ko'k kvadratda), bo'sh stol — oddiy katta raqam, band stol — ko'k kvadrat,
+   ostida ofitsiant ismi; menyuda rasm, chap tepada ko'k narx, pastda yashil nom, kategoriyalar — sariq-yashil.
+   ═══════════════════════════════════════════════════════════════════════════ */
+@media (min-width: 900px) {
+  /* PIN bilan kirish oynasi — avvalgidek to'q rangda (och rang faqat ichkarida) */
+  body.staff-app.waiter-app:not(:has(.pin-login)) {
+    --stone: #e8ecf3; --stone-deep: #dfe5ee; --plate-hi: #ffffff; --plate-lo: #f3f5f9;
+    --ink: #1b2433; --muted: #5f6d82; --line: #cdd5e1; --bar: #f7f9fc; --focus: #2f80ea;
+    --pos-accent: #2f80ea; --pos-accent-hi: #3d8cf0; --pos-accent-soft: #1d6bd6; --pos-accent-rgb: 47 128 234;
+    --bg-rgb: 232 236 243; --surface-rgb: 255 255 255; --glass: #ffffff; --glass-line: #cdd5e1;
+    --mp-free: #1b2433; --mp-busy: #2f80ea; --mp-busy-strip: #1b63c6; --mp-billed: #46546f; --mp-billed-strip: #2f80ea;
+    --mp-hall: #dfe4ec; --mp-hall-n: #4a6491; --mp-green: #6fc44a; --mp-cat: #c9d83c;
+    background: var(--stone); color: var(--ink); color-scheme: light;
+  }
+  .waiter-app * { scrollbar-color: #b3bfd0 transparent; }
+  .waiter-app .app-header { background: var(--bar); border-bottom-color: var(--line); }
+  .waiter-app .app-tabs a { background: #fff; border-color: var(--line); color: var(--muted); }
+  .waiter-app .app-tabs a:hover { background: #eef2f8; color: var(--ink); }
+  .waiter-app .app-tabs a[aria-current="page"] { background: var(--cobalt); border-color: var(--cobalt); color: #fff; }
+  .waiter-app .logout-mini, .waiter-app .sound-toggle { background: #fff; border-color: var(--line); color: var(--muted); }
+  .waiter-app .btn-ghost, .waiter-app .btn-ghost:hover, .waiter-app dialog .btn-ghost, .waiter-app dialog .btn-ghost:hover { background: #fff; color: var(--ink); border: 1px solid var(--line); }
+  .waiter-app .btn-ghost:hover, .waiter-app dialog .btn-ghost:hover { background: #eef2f8; }
+  .waiter-app dialog::backdrop { background: rgb(20 30 50 / .45); }
+  .waiter-app .app-main input:not([type=checkbox]), .waiter-app .app-main textarea, .waiter-app .app-main select,
+  .waiter-app dialog input:not([type=checkbox]), .waiter-app dialog textarea, .waiter-app dialog select { background: #fff; }
+  .waiter-app .staff-stat.is-wait strong { color: #c62828; }
+  .waiter-app .notice { color: var(--ink); }
+
+  /* — stollar: chapda zallar ro'yxati — */
+  .waiter-app .floor-halls { gap: 2px; padding: 0; border-radius: 6px; overflow: hidden; background: transparent; }
+  .waiter-app .floor-hall-btn {
+    flex-direction: row-reverse; justify-content: flex-end; gap: 16px; min-height: 92px; padding: 0 14px 0 0;
+    border: 0; border-radius: 0; background: var(--mp-hall); color: #2a3447; font: 600 17px/1.2 var(--body); text-transform: uppercase;
+  }
+  .waiter-app .floor-hall-btn .floor-hall-n {
+    align-self: stretch; display: grid; place-items: center; width: 86px; min-width: 86px; padding: 0; border-radius: 0;
+    background: var(--mp-hall-n); color: #fff; font: 600 18px/1 var(--body);
+  }
+  .waiter-app .floor-hall-btn.is-on { background: var(--mp-busy); color: #fff; }
+  .waiter-app .floor-hall-btn.is-on .floor-hall-n { background: var(--mp-busy-strip); }
+  .waiter-app .floor-hall-btn.is-open:not(.is-on) { border-style: none; }
+  .waiter-app .floor-hall-btn:hover:not(.is-on) { background: #d3dae6; }
+  body.staff-app.waiter-app .floor2 { grid-template-columns: clamp(250px, 23vw, 340px) minmax(0, 1fr); gap: 0; }
+  .waiter-app .nav-logout, .waiter-app .app-tabs .nav-logout { background: #fff; border: 1px solid var(--line); color: var(--muted); }
+  .waiter-app .nav-logout:hover { color: #c62828; border-color: #e3a1a1; }
+  .waiter-app .floor2-main { padding-left: 22px; border-left: 3px solid #4b5568; min-height: 70vh; }
+  .waiter-app .floor-legend { display: none; }
+
+  /* — stollar: bo'sh — oddiy raqam, band — ko'k kvadrat + ofitsiant ismi — */
+  .waiter-app .floor-grid { grid-template-columns: repeat(auto-fill, minmax(clamp(120px, 9vw, 150px), 1fr)); gap: 10px; }
+  .waiter-app .floor-table {
+    min-height: clamp(110px, 15vh, 150px); padding: 8px 6px 30px; border: 0; border-radius: 2px; background: transparent; box-shadow: none; color: var(--mp-free);
+  }
+  .waiter-app .floor-table .floor-name { color: var(--mp-free); font: 600 clamp(2rem, 2.6vw, 2.6rem)/1 var(--body); }
+  .waiter-app .floor-table:not(.is-busy) .floor-meta { opacity: 0; transition: opacity .15s; color: var(--cobalt); }
+  .waiter-app .floor-table:not(.is-busy):hover { background: rgb(var(--accent-rgb) / .08); }
+  .waiter-app .floor-table:not(.is-busy):hover .floor-meta { opacity: 1; }
+  .waiter-app .floor-table.is-busy { background: var(--mp-busy); border: 0; color: #fff; box-shadow: 0 2px 6px rgb(30 60 110 / .25); }
+  .waiter-app .floor-table.is-busy .floor-name, .waiter-app .floor-table.is-busy .floor-meta { color: #fff; }
+  .waiter-app .floor-table.is-busy .floor-meta { font-size: 14px; font-weight: 700; }
+  .waiter-app .floor-table .floor-waiter {
+    position: absolute; left: 0; right: 0; bottom: 0; margin: 0; padding: 5px 8px; border-radius: 0;
+    background: var(--mp-busy-strip); color: #fff; font-size: 13.5px; font-weight: 700; text-align: left;
+  }
+  .waiter-app .floor-table .floor-waiter.is-none { color: rgb(255 255 255 / .8); }
+  .waiter-app .floor-table.is-billed { background: var(--mp-billed); border: 0; }
+  .waiter-app .floor-table.is-billed .floor-waiter { background: var(--mp-billed-strip); }
+  .waiter-app .floor-table.is-billed .floor-billed { color: #dfe8ff; }
+  .waiter-app .floor-table.is-saboy.is-busy { background: #5b7bb0; }
+  .waiter-app .floor-table.is-mine { outline: 3px solid #f2a516; outline-offset: 2px; }
+  .waiter-app .floor-table.is-other { opacity: .5; }
+  .waiter-app .floor-table.has-pending { box-shadow: 0 0 0 3px #e53935; }
+  .waiter-app .floor-table.is-mison { background: #8a63d2; }
+  .waiter-app .floor-table.is-mison .floor-name, .waiter-app .floor-table.is-mison .floor-meta { color: #fff; }
+
+  /* — buyurtma oynasi: rasmli taomlar, ko'k narx, yashil nom; kategoriyalar sariq-yashil — */
+  .waiter-app dialog.pos, .waiter-app dialog.pos::backdrop { background: var(--stone); }
+  .waiter-app .pos-head { background: var(--bar); border-bottom-color: var(--line); }
+  .waiter-app .pos-search { background: #fff; }
+  .waiter-app .pos-cat { border: 0; background: var(--mp-cat); color: #26300b; text-transform: uppercase; font-size: 15px; }
+  .waiter-app .pos-cat:hover:not(.is-on) { background: #bccb30; }
+  .waiter-app .pos-cat.is-on { background: #7e8f12; color: #fff; }
+  .waiter-app .pos-cat .pos-cat-n { background: rgb(255 255 255 / .55); color: #26300b; }
+  .waiter-app .pos-cat.is-on .pos-cat-n { background: rgb(0 0 0 / .2); color: #fff; }
+  .waiter-app .pos-item { border: 0; border-radius: 6px; background: var(--mp-green); box-shadow: 0 1px 3px rgb(0 0 0 / .15); grid-template-rows: auto 1fr; }
+  .waiter-app .pos-item:hover { box-shadow: 0 0 0 3px var(--cobalt); }
+  .waiter-app .pos-item-pic, .waiter-app .pos-item-ph { background: #cfd6e2; }
+  .waiter-app .pos-item-name { display: grid; place-items: center; min-height: 46px; padding: 6px 8px; color: #13210a; text-align: center; font-size: 15px; }
+  .waiter-app .pos-item-cat { display: none; }
+  .waiter-app .pos-item-price {
+    position: absolute; top: 8px; left: 8px; padding: 3px 9px; border-radius: 999px; background: #2546d8; color: #fff;
+    font-size: 14px; font-weight: 800; box-shadow: 0 1px 4px rgb(0 0 0 / .3);
+  }
+  .waiter-app .pos-item-tag { top: auto; bottom: 54px; right: 6px; background: rgb(255 255 255 / .92); color: #1b2433; }
+  .waiter-app .pos-item.is-off { background: #c9ced8; }
+  .waiter-app .pos-cart { background: #fff; border-left-color: var(--line); }
+  .waiter-app .pos-line { background: var(--plate-lo); }
+  .waiter-app .pos-qty button, .waiter-app .pos-close + * { color: var(--ink); }
+
+  /* — Amallar va boshqa oynalar — */
+  .waiter-app .ta-list, .waiter-app .split-row, .waiter-app .ta-stop-row { background: #fff; }
+  .waiter-app .ta-ico, .waiter-app .ta-back, .waiter-app .k-dlg-x, .waiter-app .ta-table, .waiter-app .ta-opt, .waiter-app .ta-stepper button, .waiter-app .split-step button { background: #eef2f8; color: var(--ink); }
+  .waiter-app .ta-ev.is-void, .waiter-app .ta-ev.is-cancel, .waiter-app .ta-ev.is-reject { color: #c62828; }
+  .waiter-app .ta-ev.is-reopen, .waiter-app .ta-ev.is-restore { color: #a15c00; }
+  .waiter-app .line-del, .waiter-app .ta-bar .ta-bar-del { color: #c62828; }
+}
+
+/* ═══ telefon (360–420px) tuzatishlari ═══ */
+/* Amallar ro'yxati: qiymat (stol nomi, ofitsiant) ro'yxatni kengaytirib, o'q (›) ko'rinmay qolardi */
+.ta-list { grid-template-columns: minmax(0, 1fr); }
+.ta-row { min-width: 0; }
+.ta-dlg .k-dlg-head h2 { display: grid; gap: 2px; line-height: 1.15; }
+.ta-sub { color: var(--muted); font-size: 13px; font-weight: 600; }
+/* kg oynasi ixcham: tez tanlovlar to'rt ustun, summalar ikki ustun, "Tayyor" doim ko'rinadi */
+.pos-kg-dlg .pos-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
+.pos-kg-dlg .pos-chips .pos-chip { min-width: 0; padding-inline: 4px; justify-content: center; text-align: center; }
+.pos-kg-dlg .pos-sum-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.pos-kg-dlg .pos-kg-actions { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 12px 20px max(14px, env(safe-area-inset-bottom)); background: var(--plate-hi); border-top: 1px solid var(--line); }
+.pos-kg-dlg .pos-kg-actions .btn { flex: 1; }
+@media (max-width: 420px) {
+  /* buyurtma oynasi: 360px ekranda ham ikki ustun taom (avval bitta katta taom ko'rinardi) */
+  .staff-app .pos-menu { grid-template-columns: 84px minmax(0, 1fr); gap: 6px; padding: 6px; }
+  .staff-app .pos-cat { min-height: 54px; padding: 6px; font-size: 12.5px; }
+  .staff-app .pos-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+  .staff-app .pos-item-pic, .staff-app .pos-item-ph { aspect-ratio: 16 / 10; }
+  .staff-app .pos-item-name { font-size: 13px; padding: 5px 7px 0; }
+  .staff-app .pos-item-price { font-size: 13px; padding: 2px 7px 7px; }
+  .pos-kg-dlg .pos-chips { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .pos-kg-dlg .pos-sum-chips { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* telefonda buyurtma ichi: tahrir tugmalari bor qatorda nom to'liq enida, narx va tugmalar ostida (nom ustun bo'lib siqilmasin) */
+@media (max-width: 480px) {
+  .order-lines.big li:has(.line-edit, .line-del) { flex-wrap: wrap; row-gap: 6px; }
+  .order-lines.big li:has(.line-edit, .line-del) > span:first-child { flex: 1 1 100%; }
+  .order-lines.big li:has(.line-edit, .line-del) .line-right { margin-left: auto; }
+}
+
+/* ═════════ Ofitsiant, telefon: buyurtma yozish oynasi ═════════
+   Rasmlar yo'q (joy va internet tejaladi), taom nomi to'liq; kategoriyalar tepada bir qatorda;
+   savat pastda ixcham: "3 ta · 120 000 so'm — ochish" + Yuborish. Taomlar ro'yxati ekranning asosiy qismini egallaydi. */
+@media (max-width: 820px) {
+  body.waiter-app .pos-item-pic, body.waiter-app .pos-item-ph, body.waiter-app .pos-cat-img { display: none; }
+  body.waiter-app .pos-menu {
+    grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr); grid-template-areas: "search" "cats" "main";
+    gap: 8px; padding: 8px 10px 0;
+  }
+  body.waiter-app .pos-search { min-height: 46px; }
+  body.waiter-app .pos-cats {
+    flex-direction: row; gap: 6px; overflow-x: auto; overflow-y: hidden; padding: 0 0 2px;
+    scrollbar-width: none; overscroll-behavior-x: contain; scroll-padding-inline: 10px;
+  }
+  body.waiter-app .pos-cats::-webkit-scrollbar { display: none; }
+  body.waiter-app .pos-cat {
+    flex: none; flex-direction: row; align-items: center; justify-content: center; min-height: 44px; max-width: 75vw;
+    padding: 0 16px; gap: 6px; border-radius: 999px; font-size: 14px; line-height: 1.1; white-space: nowrap;
+  }
+  body.waiter-app .pos-cat-name { overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
+  body.waiter-app .pos-main { gap: 6px; }
+  body.waiter-app .pos-list-head { font-size: 13px; font-weight: 700; color: var(--muted); text-transform: none; }
+  body.waiter-app .pos-items { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; padding-bottom: 14px; }
+  body.waiter-app .pos-item {
+    grid-template-rows: none; grid-auto-rows: auto; align-content: space-between; gap: 6px;
+    min-height: 78px; padding: 10px 12px; border-radius: 12px;
+  }
+  body.waiter-app .pos-item-name { padding: 0; font-size: 15px; font-weight: 700; line-height: 1.25; overflow-wrap: anywhere; hyphens: auto; }
+  body.waiter-app .pos-item-cat { padding: 0; }
+  body.waiter-app .pos-item-price { padding: 0; font-size: 14.5px; }
+  body.waiter-app .pos-item-tag { position: static; justify-self: start; padding: 2px 8px; border-radius: 6px; font-size: 12px; }
+  body.waiter-app .pos-item.is-off .pos-item-tag { background: var(--anor); color: #fff; }
+
+  /* savat: yopiqda faqat dastak (nechta taom, jami) va Yuborish */
+  body.waiter-app dialog.pos:not(.cart-open) .pos-cart-head,
+  body.waiter-app dialog.pos:not(.cart-open) .pos-cart-list { display: none; }
+  body.waiter-app dialog.pos:not(.cart-open) .pos-cart { gap: 8px; }
+  body.waiter-app .pos-cart { padding: 0 12px max(10px, env(safe-area-inset-bottom)); }
+  body.waiter-app .pos-cart-grip { width: calc(100% + 24px); margin: 0 -12px; border-top: 0; min-height: 52px; justify-content: center; color: var(--ink); font-size: 15px; }
+  body.waiter-app .pos-cart:not(.has-items) .pos-cart-grip { color: var(--muted); }
+  body.waiter-app .pos-cart-grip.is-note { color: #b8f0c4; animation: posGripNote 1.8s var(--ease); }
+  body.waiter-app .pos-grip-text { padding: 0 12px; text-align: center; line-height: 1.3; overflow-wrap: anywhere; }
+  body.waiter-app .pos-send { min-height: 56px; }
+}
+@media (max-width: 820px) and (min-width: 560px) {
+  body.waiter-app .pos-items { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@keyframes posGripNote { 0% { background: rgb(63 185 107 / .32); } 100% { background: var(--plate-lo); } }
+@media (prefers-reduced-motion: reduce) { body.waiter-app .pos-cart-grip.is-note { animation: none; } }
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Ofitsiant buyurtma oynasi — kompyuter / planshet (≥900px), Mison kassasi kabi:
+   chapda chek (yozilganlar, uzuq chiziq, yangilar, jami, klaviatura 123 ✎ × + −),
+   o'rtada taomlar, o'ngda kategoriyalar (rasm, sariq nom) — har biri o'zi alohida suriladi; pastda panel.
+   ═══════════════════════════════════════════════════════════════════════════ */
+@media (min-width: 900px) {
+  body.waiter-app dialog.pos.is-wide { background: #fff; }
+  body.waiter-app dialog.pos.is-wide .pos-head { gap: 16px; min-height: 60px; padding: 8px 12px 8px 16px; background: #fff; border-bottom: 1px solid var(--line); }
+  body.waiter-app dialog.pos.is-wide .pos-head h2 { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 700 1.25rem/1.2 var(--body); }
+  body.waiter-app dialog.pos.is-wide .pos-head .pos-search { flex: 1 1 240px; max-width: 520px; min-height: 44px; margin-left: auto; border-radius: 8px; background: #f3f6fa; }
+  body.waiter-app dialog.pos.is-wide .pos-close { width: 48px; height: 44px; border-radius: 8px; background: #eef2f8; color: var(--ink); font-size: 1.6rem; }
+  body.waiter-app dialog.pos.is-wide .pos-body { grid-template-columns: clamp(320px, 34vw, 460px) minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+  body.waiter-app dialog.pos.is-wide .pw-check { grid-area: auto; grid-column: 1; grid-row: 1; }
+  body.waiter-app dialog.pos.is-wide .pos-main { grid-area: auto; grid-column: 2; grid-row: 1; min-height: 0; display: block; overflow: hidden; }
+  body.waiter-app dialog.pos.is-wide .pos-cats { grid-area: auto; grid-column: 3; grid-row: 1; }
+  /* taomlar 3 ustun, kategoriyalar 3 ustun — Mison kabi */
+  body.waiter-app dialog.pos.is-wide .pos-items { height: 100%; box-sizing: border-box; padding: 6px; background: #f3f6fa; gap: 6px; overscroll-behavior: contain;
+    grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  body.waiter-app dialog.pos.is-wide .pos-item { aspect-ratio: 1 / 1.02; grid-template-rows: minmax(0, 1fr) auto; }
+  body.waiter-app dialog.pos.is-wide .pos-item-pic, body.waiter-app dialog.pos.is-wide .pos-item-ph { aspect-ratio: auto; height: 100%; min-height: 0; }
+  body.waiter-app dialog.pos.is-wide .pos-item-name { min-height: 44px; font-size: 14px; }
+  body.waiter-app dialog.pos.is-wide .pos-item-price { font-size: 13px; top: 6px; left: 6px; }
+  body.waiter-app dialog.pos.is-wide .pos-item-tag { top: 6px; right: 6px; bottom: auto; }
+
+  /* kategoriyalar — o'ngda, rasmli plitkalar */
+  body.waiter-app dialog.pos.is-wide .pos-cats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; gap: 6px;
+    align-content: start; min-height: 0; padding: 6px; overflow-y: auto; overscroll-behavior: contain; background: #f3f6fa; border-left: 1px solid var(--line); }
+  body.waiter-app dialog.pos.is-wide .pos-cat { display: grid; grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; justify-content: stretch; align-items: stretch; aspect-ratio: 1 / 1.02; min-height: 0; padding: 0; gap: 0; overflow: hidden;
+    border: 0; border-radius: 6px; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .15); text-transform: uppercase; }
+  body.waiter-app dialog.pos.is-wide .pos-cat-pic { display: block; min-height: 0; overflow: hidden; background: linear-gradient(135deg, #eef2a6, #d9e13c); }
+  body.waiter-app dialog.pos.is-wide .pos-cat-pic img { width: 100%; height: 100%; object-fit: cover; display: block; }
+  body.waiter-app dialog.pos.is-wide .pos-cat-name { display: grid; place-items: center; min-height: 44px; padding: 5px 6px; background: var(--mp-cat); color: #26300b; text-align: center; font: 700 13px/1.15 var(--body); overflow-wrap: anywhere; }
+  body.waiter-app dialog.pos.is-wide .pos-cat:hover:not(.is-on) { background: #fff; box-shadow: 0 0 0 3px var(--cobalt); }
+  body.waiter-app dialog.pos.is-wide .pos-cat.is-on { background: #fff; box-shadow: 0 0 0 4px var(--cobalt); }
+  body.waiter-app dialog.pos.is-wide .pos-cat.is-on .pos-cat-name { background: var(--cobalt); color: #fff; }
+
+  /* chek — chapda */
+  body.waiter-app dialog.pos.is-wide .pw-check { padding: 0; gap: 0; border-left: 0; border-right: 1px solid var(--line); background: #fff; }
+  .pw-check-head { flex: none; display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 6px 10px 6px 14px; border-bottom: 1px solid var(--line); color: var(--muted); font-size: 15px; }
+  .pw-who { color: var(--ink); font-weight: 600; }
+  .pw-gap { flex: 1; }
+  .pw-ico { width: 44px; height: 44px; border: 0; border-radius: 8px; background: transparent; color: #3d4a5c; font: 700 22px/1 var(--body); cursor: pointer; }
+  .pw-ico:hover { background: #f1f4f9; }
+  .pw-ico.is-on { background: #fff1dd; color: #f08c1a; }
+  .pw-ico.is-more { font-size: 26px; }
+  body.waiter-app dialog.pos.is-wide .pw-check .pos-cart-list { flex: 1; min-height: 0; display: block; overflow-y: auto; overscroll-behavior: contain; }
+  .pw-line { display: grid; grid-template-columns: 52px minmax(0, 1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 58px; padding: 6px 12px; border: 0; border-bottom: 1px solid #e6ebf1;
+    background: #fff; color: var(--ink); font: 500 16px/1.25 var(--body); text-align: left; }
+  button.pw-line { cursor: pointer; touch-action: manipulation; }
+  .pw-line.is-sent { color: #3d4a5c; }
+  .pw-line.is-wait .pw-n > span { color: #9a5a00; }
+  .pw-line.is-new { background: #fff7df; }
+  .pw-line.is-sel { background: #e3eefc; box-shadow: inset 4px 0 0 var(--cobalt); }
+  .pw-q { display: grid; place-items: center; min-height: 40px; padding: 0 4px; border: 1px solid #cdd6e1; border-radius: 10px; background: #fff; font: 600 16px/1 var(--body); font-variant-numeric: tabular-nums; }
+  .pw-n { display: grid; min-width: 0; overflow-wrap: anywhere; }
+  .pw-n small { color: var(--muted); font-size: 12.5px; }
+  .pw-n .line-note { color: #a35a00; }
+  .pw-s { display: grid; justify-items: end; gap: 1px; white-space: nowrap; }
+  .pw-s b { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pw-s small { color: #95a1b0; font-size: 11.5px; }
+  .pw-cut { border-top: 2px dashed #8f9bab; margin: 2px 0; list-style: none; }
+  .pw-sums { flex: none; margin: 0; padding: 8px 14px; border-top: 1px solid var(--line); display: grid; gap: 1px; }
+  .pw-sums > div { display: flex; justify-content: space-between; gap: 10px; font-size: 14px; }
+  .pw-sums dt { color: var(--muted); }
+  .pw-sums dd { margin: 0; font-variant-numeric: tabular-nums; }
+  .pw-sums .is-new dt, .pw-sums .is-new dd { color: #9a5a00; }
+  .pw-sums .pw-total { align-items: baseline; }
+  .pw-sums .pw-total dt { color: var(--ink); font: 700 1.05rem var(--body); }
+  .pw-sums .pw-total dd { font: 800 1.6rem/1.1 var(--body); color: var(--ink); }
+  .pw-keys { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; padding: 6px 10px 10px; }
+  .pw-key { min-height: 54px; border: 1px solid #cdd6e1; border-radius: 10px; background: #f6f8fb; color: var(--ink); font: 600 1.5rem/1 var(--body); cursor: pointer; touch-action: manipulation; }
+  .pw-key.is-num { font-size: 1.05rem; }
+  .pw-key.is-del:not(:disabled) { color: #e5484d; }
+  .pw-key:hover:not(:disabled) { background: #edf2f9; }
+  .pw-key:disabled { color: #c3cbd6; background: #fafbfc; cursor: default; }
+
+  /* pastki panel */
+  .pos-bar { flex: none; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--line); background: #f3f6fa; }
+  .pos-bar-gap { flex: 1; }
+  .pos-bar .form-error { max-width: 30vw; margin: 0 6px; }
+  .pos-bar-btn { display: inline-flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; min-width: 96px; min-height: 58px; padding: 4px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: #fff; color: var(--ink); font: 600 13px/1.1 var(--body); cursor: pointer; white-space: nowrap; touch-action: manipulation; }
+  .pos-bar-btn b { font-size: 19px; line-height: 1; }
+  .pos-bar-btn:hover:not(:disabled) { background: #f8fafd; }
+  .pos-bar-btn.is-back { min-width: 64px; }
+  .pos-bar-btn.is-back b { font-size: 28px; }
+  .pos-bar-btn.is-on { border-color: #f0b35a; background: #fff3df; }
+  body.waiter-app dialog.pos.is-wide .pos-bar-btn.is-send { width: auto; min-width: 200px; min-height: 58px; border-radius: 8px; border-color: var(--cobalt); background: var(--cobalt); color: #fff; font: 700 16px/1.2 var(--body); opacity: 1; }
+  body.waiter-app dialog.pos.is-wide .pos-bar-btn.is-send:disabled { background: #a9c9f3; border-color: #a9c9f3; }
+
+}
+
+/* Stollar (kassa va ofitsiant, ≥900px): sahifa ekranga to'liq sig'adi, zallar ro'yxati va stollar
+   har biri o'zi alohida suriladi — biri surilsa, ikkinchisi joyida qoladi. */
+@media (min-width: 900px) {
+  body.staff-app:not(:has(dialog.pos[open])) .app-main:has(> .floor) { box-sizing: border-box; height: calc(100dvh - var(--header-h)); display: flex; flex-direction: column; padding-bottom: 12px; overflow-y: auto; }
+  body.staff-app .app-main:has(> .floor) > * { flex: none; }
+  body.staff-app .app-main:has(> .floor) > .floor { flex: 1 0 300px; min-height: 300px; display: flex; flex-direction: column; }
+  body.staff-app .app-main > .floor > .floor2 { flex: 1 1 0; min-height: 0; align-items: stretch; }
+  body.staff-app .app-main > .floor .floor-halls { position: static; top: auto; min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; align-self: stretch; }
+  body.staff-app .app-main > .floor .floor2-main { min-height: 0; max-height: 100%; overflow-y: auto; overscroll-behavior: contain; padding-bottom: 8px; }
+  body.staff-app .app-main:has(> .floor) .k-alerts { max-height: 26vh; overflow-y: auto; }
+}
+@media (min-width: 900px) and (max-width: 1180px) {
+  body.waiter-app dialog.pos.is-wide .pos-body { grid-template-columns: clamp(290px, 34vw, 380px) minmax(0, 1fr) minmax(0, 1fr); }
+  body.waiter-app dialog.pos.is-wide .pos-items, body.waiter-app dialog.pos.is-wide .pos-cats { gap: 5px; padding: 5px; }
+  body.waiter-app dialog.pos.is-wide .pos-item-name, body.waiter-app dialog.pos.is-wide .pos-cat-name { font-size: 12.5px; min-height: 40px; }
+  .pos-bar-btn { min-width: 76px; padding: 4px 8px; font-size: 12px; }
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+   Stollar — Mison ko'rinishi (kassa; ofitsiant kompyuter/planshetda):
+   chapda "Hammasi" va zallar (kvadratda band stollar soni), o'ngda stollar — katta raqam;
+   bo'sh — kulrang, band — ko'k (pastida ofitsiant), chek chiqqan — qizil.
+   ═══════════════════════════════════════════════════════════════════════════ */
+body.staff-app .floor2.is-mison { display: grid; grid-template-columns: clamp(200px, 22vw, 300px) minmax(0, 1fr); gap: 10px; align-items: stretch; }
+body.staff-app .floor2.is-mison .floor-halls { position: static; display: flex; flex-direction: column; gap: 6px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 8px 0; border-right: 3px solid #1e9be9; border-radius: 0; background: transparent; }
+body.staff-app .floor2.is-mison .fh-row { flex: none; display: grid; grid-template-columns: 64px minmax(0, 1fr); align-items: stretch; min-height: 64px; padding: 0; gap: 0; border: 0; border-radius: 4px; overflow: hidden;
+  background: #f5f7fb; color: #1d2a44; font: 600 15px/1.2 var(--body); text-align: left; box-shadow: 0 1px 2px rgb(20 30 60 / .08); cursor: pointer; }
+body.staff-app .floor2.is-mison .fh-n { display: grid; place-items: center; background: #5a6e9a; color: #fff; font: 700 19px/1 var(--body); font-variant-numeric: tabular-nums; }
+body.staff-app .floor2.is-mison .fh-name { display: flex; align-items: center; padding: 6px 14px; text-transform: uppercase; overflow-wrap: anywhere; }
+body.staff-app .floor2.is-mison .fh-row:hover:not(.is-on) .fh-name { background: #e8eefa; }
+body.staff-app .floor2.is-mison .fh-row.is-on .fh-name { background: #1e9be9; color: #fff; }
+body.staff-app .floor2.is-mison .floor2-main { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 2px 8px; border: 0; background: transparent; box-shadow: none; }
+body.staff-app .floor2.is-mison .floor-mison-note { margin: 0 0 8px; }
+body.staff-app .mt-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(clamp(96px, 8.6vw, 140px), 1fr)); gap: 6px; align-content: start; }
+body.staff-app .mt-sub { grid-column: 1 / -1; margin: 8px 0 0; color: #5a6e9a; font: 700 13px/1.2 var(--body); text-transform: uppercase; }
+body.staff-app .mt-sub:first-child { margin-top: 0; }
+body.staff-app .floor-table.mt { position: relative; display: grid; grid-template-rows: minmax(0, 1fr) auto; place-content: stretch; gap: 0; aspect-ratio: 1 / 1.06; min-height: 0; padding: 0; overflow: hidden;
+  border: 0; border-radius: 3px; background: #e1e5ee; color: #26324d; box-shadow: none; outline: 0; animation: none; text-align: center; cursor: pointer; }
+body.staff-app .floor-table.mt:hover { filter: brightness(.96); }
+body.staff-app .floor-table.mt:focus-visible { outline: 3px solid #1d2a44; outline-offset: 2px; }
+body.staff-app .floor-table.mt .mt-no { grid-row: 1; display: grid; place-items: center; min-height: 0; font: 700 clamp(1.5rem, 2.3vw, 2.3rem)/1 var(--body); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+body.staff-app .floor-table.mt .mt-waiter { grid-row: 2; display: block; padding: 4px 7px; background: #0f84d6; color: #fff; font: 600 13px/1.2 var(--body); text-align: left; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.staff-app .floor-table.mt .mt-waiter.is-none { color: rgb(255 255 255 / .75); }
+body.staff-app .floor-table.mt.is-busy { background: #1e9be9; color: #fff; }
+body.staff-app .floor-table.mt.is-billed { background: #e5323e; color: #fff; }
+body.staff-app .floor-table.mt.is-saboy.is-busy { background: #f08c1a; }
+body.staff-app .floor-table.mt.is-mison { background: #7a5bd1; color: #fff; }
+body.staff-app .floor-table.mt.is-mison .mt-waiter { background: #5d40b5; }
+body.staff-app .floor-table.mt.is-mine { box-shadow: inset 0 0 0 3px #ffb020; }
+body.staff-app .floor-table.mt.is-other { opacity: .55; }
+body.staff-app .floor-table.mt .mt-hall { position: absolute; top: 4px; left: 6px; right: 6px; font: 600 10.5px/1.2 var(--body); text-align: left; text-transform: uppercase; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+body.staff-app .floor-table.mt .mt-ico, body.staff-app .floor-table.mt .mt-bell { position: absolute; top: 3px; left: 5px; font-size: 15px; line-height: 1; }
+body.staff-app .floor-table.mt .mt-hall ~ .mt-ico, body.staff-app .floor-table.mt .mt-hall ~ .mt-bell { top: 18px; }
+body.staff-app .floor-table.mt .mt-bell { animation: pulse 1.2s ease-in-out infinite; }
+body.staff-app .floor-table.mt .floor-dot { top: 6px; right: 6px; width: 14px; height: 14px; border: 2px solid #fff; background: #ff3b30; animation: pulse 1.2s ease-in-out infinite; }
+body.staff-app .floor-table.mt.has-draft::after { content: '✎'; position: absolute; top: 4px; right: 4px; padding: 1px 6px; border-radius: 6px; background: #ffd54a; color: #3d2c00; font: 700 13px/1.3 var(--body); }
+body.staff-app .floor-table.mt.has-draft.has-pending::after { right: 26px; }
+@media (max-width: 720px) {
+  body.staff-app .floor2.is-mison { display: block; }
+  body.staff-app .floor2.is-mison .floor-halls { flex-direction: row; overflow-x: auto; border-right: 0; padding: 0 0 8px; margin: 0 0 8px; border-bottom: 3px solid #1e9be9; }
+  body.staff-app .floor2.is-mison .fh-row { grid-template-columns: 44px auto; min-height: 48px; font-size: 13px; }
+  body.staff-app .mt-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
+}

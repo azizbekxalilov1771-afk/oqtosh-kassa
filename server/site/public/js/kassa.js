@@ -3,11 +3,14 @@ import { scannerSupported, openScanner } from './scanner.js';
 import { mountPinLogin } from './pinlogin.js';
 import { offlineScreen } from './offline.js';
 import { setPerms, can, canAny, homeFor } from './perms.js';
-import { floorLayout, openTotals, OPEN } from './floor.js';
+import { floorLayout, floorTitle, numTile, ALL } from './floor.js';
 import { alertNew, soundToggle, newItemsWatcher } from './alerts.js';
-import { billCard, qtyText, fmtTime, pctText, STATUS_CLASS } from './bill.js';
+import { billCard, qtyText, fmtTime, pctText, STATUS_CLASS, ROUND_LABEL } from './bill.js';
 import { noteInfo, printButton, printHere, kitchenControl } from './printagent.js';
-import { openPos } from './posorder.js';
+import { kgDialog, noteDialog, ORDER_NOTES, dropMenuCache } from './posorder.js';
+import { draftOf, clearDraft, draftCount as kpDraftCount, lineSum as kpLineSum, kgText, lineFor, addLine, sendDraft, menuPanel, countDialog, keypad } from './kassapos.js';
+import { qtyEditDialog } from './qtyedit.js';
+import { openTabActions } from './tabactions.js';
 import { listenPulse, onPulse, withP, nextDelay } from './livepulse.js';
 
 // Kassa paneli.
@@ -19,10 +22,17 @@ import { listenPulse, onPulse, withP, nextDelay } from './livepulse.js';
 // Har bir tugma xodim ruxsatiga qarab ko'rsatiladi (admin → Xodimlar → Ruxsatlar).
 
 const app = $('#app');
+// hisob ekrani: tanlangan qator, saboy, izoh, ro'yxat holati — har stol uchun (qayta chizilganda saqlanadi)
+const KP_SEL = new Map();
+const KP_SABOY = new Map();
+const KP_NOTE = new Map();
+const KP_SCROLL = new Map();
+let kpUid = 0;
+const KP_LEAVE = { fn: null }; // hisob ekranidan chiqishda — yuborilmagan taomlarni so'rash
 let profile = null;
 let viewTimer = null;
 const live = { items: [], calls: [], loaded: false };
-const TABS = ['stollar', 'yetkazish', 'tarix', 'smena', 'sozlamalar', 'hisobot', 'ishhaqi', 'qarzlar'];
+const TABS = ['cheklar', 'stollar', 'yetkazish', 'tarix', 'smena', 'sozlamalar', 'hisobot', 'ishhaqi', 'qarzlar', 'xarajat'];
 let siteInfo = {};
 let hallKey = (() => {
   try {
@@ -37,6 +47,18 @@ const setHall = (k) => {
     localStorage.setItem('oq_kassa_hall', k);
   } catch {}
 };
+let floorBy = 'hall'; // stollar: zallar bo'yicha yoki ofitsiantlar bo'yicha
+let waiterKey = ALL;
+
+// Tepadagi qator (Mison kabi): chapda ekran nomi, o'rtada (kerak bo'lsa) qidiruv, o'ngda shu ekran tugmalari.
+// screen: 'cheklar' | 'stollar' | 'order' | '' (boshqa bo'limlar — sarlavha sahifaning o'zida)
+function screenHead(screen, { title = '', sub = '', more = [], extra = null } = {}) {
+  document.body.dataset.kscreen = screen || '';
+  const box = $('#k-screen');
+  if (!box) return;
+  box.hidden = !screen;
+  box.replaceChildren(...(screen ? [el('div', { className: `kx-screen-title${screen === 'order' ? ' kp-title' : ''}` }, el('h1', { textContent: title }), sub ? el('p', { textContent: sub }) : '', ...more), extra || ''] : []));
+}
 const DSTATUS = { kutilmoqda: 'Tayyorlanmoqda', yolda: 'Kuryer yo‘lda', yetkazildi: 'Yetkazildi' };
 const state = { histDays: 1 };
 
@@ -116,6 +138,220 @@ async function acceptQuick(id, btn) {
   }
 }
 
+// "Chop etish" tugmasi (kassa printeri; printer tanlanmagan bo'lsa — shu qurilmada)
+function printCtl(body, className) {
+  const box = printButton(body, { label: 'Chop etish', className, local: () => window.print() });
+  box.querySelector('button').replaceChildren(el('b', { textContent: '🖨', ariaHidden: 'true' }), el('span', { textContent: 'Chop etish' }));
+  return box;
+}
+
+/* ───────── Ochiq cheklar (bosh ekran) ─────────
+   Chapda ochiq cheklar jadvali (№, zal/stol, xodim, vaqt, summa), o'ngda tanlangan chekning taomlari va jami.
+   Pastda: ⋮ (buyurtmani o'zgartirish), Chek o'chirish, Ochish, Chop etish, To'lash. */
+const KC = { sel: '', filter: 'all', q: '', sort: 'no', dir: 1 };
+const KH = { sel: '', filter: 'all', q: '', sort: 'closed', dir: -1 }; // yopilgan cheklar
+async function payTab(tab, btn, onDone) {
+  const pay = await payDialog({ title: tab.tableLabel, total: tab.total, pending: tab.pending });
+  if (!pay) return;
+  btn.disabled = true;
+  try {
+    const r = await api(`/api/kassa/tabs/${tab.id}/close`, { method: 'POST', body: JSON.stringify(pay) });
+    if (r.print?.printed && r.print.self) printHere();
+    const change = r.tab.payment?.change ? ` · qaytim ${formatPrice(r.tab.payment.change)}` : '';
+    toastDone(`${tab.tableLabel} yopildi · ${formatPrice(tab.total)} · ${r.tab.payment?.label || ''}${change}${r.print?.printed ? ' · chek chiqyapti' : ''}`);
+    poll();
+    onDone?.(r);
+  } catch (e) {
+    if (!gate(e)) alert(e.message);
+  } finally {
+    btn.disabled = false;
+  }
+}
+async function viewChecks({ closed = false } = {}) {
+  const S = closed ? KH : KC; // yopilgan cheklar — o'z holati (tanlov, qidiruv, saralash)
+  const strip = closed ? null : alertsStrip(() => load());
+  onLive = strip ? () => strip.paint() : null;
+  const shiftBar = el('div', { className: 'shift-bar', hidden: true });
+  const search = el('input', { type: 'search', className: 'kc-search', placeholder: 'Qidirish…', ariaLabel: 'Cheklarni qidirish', value: S.q, autocomplete: 'off' });
+  const chips = el('div', { className: 'kc-chips', role: 'group', ariaLabel: closed ? 'Davr' : 'Saralash' });
+  const tbody = el('tbody');
+  const thead = el('thead');
+  const totalEl = el('strong');
+  const detail = el('section', { className: 'kc-detail', ariaLabel: 'Buyurtma ro‘yxati' });
+  const bar = el('footer', { className: 'kc-bar' });
+  let tabs = [];
+  const delivCount = () => live.items.filter((o) => o.mode === 'delivery' && !['yetkazildi', 'bekor', 'rad'].includes(o.status) && !o.paidAt).length;
+  const kindOf = (t) => (closed ? (t.cancelled ? 'cancelled' : 'paid') : t.kind === 'saboy' ? 'saboy' : 'table');
+  const sumOf = (t) => (t.cancelled ? t.cancelled.sum || 0 : t.total || 0);
+  const shown = () => {
+    const q = S.q.trim().toLowerCase();
+    const list = tabs.filter((t) => (S.filter === 'all' || kindOf(t) === S.filter)
+      && (!q || [t.number, t.tableLabel, t.hall, t.waiterName, t.customerName, t.customerPhone, t.closedByName, t.payment?.label].filter(Boolean).join(' ').toLowerCase().includes(q)));
+    const key = { no: (t) => t.number || 0, table: (t) => `${t.hall || ''} ${t.tableLabel}`, waiter: (t) => t.waiterName || '', time: (t) => t.openedAt || '', closed: (t) => t.closedAt || '', sum: sumOf }[S.sort];
+    return list.sort((a, b) => {
+      const x = key(a);
+      const y = key(b);
+      return (typeof x === 'number' ? x - y : String(x).localeCompare(String(y), 'ru', { numeric: true })) * S.dir;
+    });
+  };
+  const selected = () => tabs.find((t) => t.id === S.sel) || null;
+  const open = (t) => { location.hash = `hisob=${t.id}`; };
+  const seg = () => (can('tab.history') ? el('div', { className: 'kc-seg', role: 'tablist', ariaLabel: 'Cheklar' },
+    el('a', { href: '#cheklar', role: 'tab', className: closed ? '' : 'is-on', ariaSelected: String(!closed), textContent: 'Ochiq' }),
+    el('a', { href: '#tarix', role: 'tab', className: closed ? 'is-on' : '', ariaSelected: String(closed), textContent: 'Yopilgan' })) : '');
+  function paintChips() {
+    const n = (k) => tabs.filter((t) => k === 'all' || kindOf(t) === k).length;
+    const chip = (k, icon, label, count, onclick) => el('button', { type: 'button', className: `kc-chip${S.filter === k ? ' is-on' : ''}`, ariaPressed: String(S.filter === k), title: label, onclick },
+      el('b', { textContent: count }), el('span', { textContent: icon, ariaHidden: 'true' }), el('small', { textContent: label }));
+    if (closed) {
+      const day = (d, label) => el('button', { type: 'button', className: `kc-day${state.histDays === d ? ' is-on' : ''}`, ariaPressed: String(state.histDays === d), textContent: label, onclick: () => { state.histDays = d; S.sel = ''; load(); } });
+      return chips.replaceChildren(
+        day(1, 'Bugun'), day(2, 'Kecha bilan'), day(7, '7 kun'), day(30, '30 kun'),
+        chip('all', '🧾', 'Hammasi', n('all'), () => { S.filter = 'all'; paint(); }),
+        chip('cancelled', '🗑', 'O‘chirilgan', n('cancelled'), () => { S.filter = S.filter === 'cancelled' ? 'all' : 'cancelled'; paint(); }));
+    }
+    chips.replaceChildren(
+      chip('all', '🧾', 'Hammasi', n('all'), () => { S.filter = 'all'; paint(); }),
+      chip('table', '🪑', 'Stol', n('table'), () => { S.filter = 'table'; paint(); }),
+      chip('saboy', '↗', 'O‘zim bilan', n('saboy'), () => { S.filter = 'saboy'; paint(); }),
+      can('delivery.manage') ? chip('deliv', '🛵', 'Yetkazish', delivCount(), () => { location.hash = 'yetkazish'; }) : '');
+  }
+  function paintHead() {
+    const th = (k, label, cls = '') => el('th', { className: cls, ariaSort: S.sort === k ? (S.dir > 0 ? 'ascending' : 'descending') : 'none' },
+      el('button', { type: 'button', className: `kc-sort${S.sort === k ? ' is-on' : ''}`, onclick: () => { S.dir = S.sort === k ? -S.dir : 1; S.sort = k; paint(); } }, label, S.sort === k ? (S.dir > 0 ? ' ↑' : ' ↓') : ''));
+    thead.replaceChildren(el('tr', {}, th('no', '№', 'is-no'), th('table', 'ZAL / STOL'), th('waiter', 'XODIM'),
+      closed ? th('closed', 'YOPILDI', 'is-num') : th('time', 'VAQT', 'is-num'), th('sum', 'SUMMA', 'is-num')));
+  }
+  function paintDetail() {
+    const t = selected();
+    if (!t) {
+      detail.replaceChildren(el('h2', { textContent: 'Buyurtma ro‘yxati' }), el('p', { className: 'kc-empty', textContent: tabs.length ? 'Chekni tanlang' : closed ? 'Bu davrda yopilgan chek yo‘q' : 'Ochiq chek yo‘q' }),
+        el('dl', { className: 'kc-sums' }, ...[['Summa', '0'], ['Xizmat (0%)', '0'], ['Chegirma', '0']].map(([a, b]) => el('div', {}, el('dt', { textContent: a }), el('dd', { textContent: b }))),
+          el('div', { className: 'kc-pay' }, el('dt', { textContent: closed ? 'TO‘LANGAN' : 'TO‘LOVGA' }), el('dd', { textContent: '0' }))));
+      return;
+    }
+    const lines = [];
+    for (const o of t.rounds) {
+      for (const i of o.items) lines.push(el('li', { className: o.status === 'yangi' ? 'is-wait' : '' }, el('span', { className: 'kc-q', textContent: i.unit === 'kg' ? kgText(i.qty) : `${i.qty} ×` }),
+        el('span', { className: 'kc-n' }, i.name, i.mods?.length ? el('small', { textContent: modsLine(i.mods) }) : '', o.status === 'yangi' && !closed ? el('small', { className: 'is-wait', textContent: 'tasdiqlanmagan' }) : ''),
+        el('span', { className: 'kc-s', textContent: money(i.sum) })));
+      for (const v of o.voided || []) lines.push(el('li', { className: 'is-void' }, el('span', { className: 'kc-q', textContent: v.unit === 'kg' ? kgText(v.qty) : `${v.qty} ×` }), el('span', { className: 'kc-n', textContent: v.name }), el('span', { className: 'kc-s', textContent: money(v.sum) })));
+    }
+    const row = (a, b, cls = '') => el('div', { className: cls }, el('dt', { textContent: a }), el('dd', { textContent: b }));
+    const closedRows = closed ? [
+      t.cancelled ? row('O‘chirildi', [t.cancelled.byName, t.cancelled.reason].filter(Boolean).join(' · ') || '—', 'is-disc') : '',
+      t.payment ? row('To‘lov', `${t.payment.label || '—'}${t.payment.change ? ` · qaytim ${money(t.payment.change)}` : ''}`) : t.mergedInto ? row('Holat', 'boshqa hisobga qo‘shilgan') : t.cancelled ? '' : row('To‘lov', 'to‘lovsiz yopilgan', 'is-wait'),
+      row('Yopildi', `${new Date(t.closedAt).toLocaleDateString('ru-RU')} ${fmtTime(t.closedAt)}${t.closedByName ? ` · ${t.closedByName}` : ''}`),
+    ] : [];
+    detail.replaceChildren(
+      el('h2', {}, 'Buyurtma ro‘yxati', el('small', { textContent: ` · ${t.number ? `№ ${t.number} · ` : ''}${t.tableLabel}` })),
+      el('ul', { className: 'kc-lines' }, lines.length ? lines : [el('li', { className: 'kc-empty', textContent: 'Taom yo‘q' })]),
+      el('dl', { className: 'kc-sums' },
+        row('Summa', money(t.subtotal)),
+        t.kind === 'saboy' ? '' : row(`Xizmat (${pctText(t.servicePct || 0)})`, money(t.service || 0)),
+        row('Chegirma', t.discountAmt ? `−${money(t.discountAmt)}` : '0', 'is-disc'),
+        t.pending && !closed ? row('Tasdiqlanmagan (jamiga kirmagan)', money(t.pending), 'is-wait') : '',
+        ...closedRows,
+        el('div', { className: 'kc-pay' }, el('dt', { textContent: closed ? (t.cancelled ? 'O‘CHIRILGAN' : 'TO‘LANGAN') : 'TO‘LOVGA' }), el('dd', { textContent: money(closed ? sumOf(t) : t.total) }))));
+  }
+  function paintBar() {
+    const t = selected();
+    const btn = (icon, label, onclick, { disabled = false, cls = '' } = {}) => el('button', { type: 'button', className: `kc-btn${cls ? ` ${cls}` : ''}`, disabled, onclick, title: label },
+      el('b', { textContent: icon, ariaHidden: 'true' }), el('span', { textContent: label }));
+    if (closed) {
+      // yopilgan chek: ko'rish, to'lov chekini qayta chiqarish, qayta ochish (keyin hamma amallar ishlaydi)
+      const print = t && !t.cancelled && t.payment && can('bill.print')
+        ? printCtl({ tabId: t.id }, 'kc-btn is-print')
+        : btn('🖨', 'Chop etish', null, { disabled: true, cls: 'is-print' });
+      return bar.replaceChildren(
+        btn('✎', 'Ko‘rish', () => t && open(t), { disabled: !t, cls: 'is-open' }),
+        el('span', { className: 'kc-gap' }),
+        print,
+        btn('↩', t?.cancelled ? 'Chekni tiklash' : 'Qayta ochish', () => t && reopenTabDialog(t), { disabled: !t || !can('tab.reopen') || Boolean(t.mergedInto), cls: 'is-pay is-reopen' }));
+    }
+    const payBtn = btn('💵', 'To‘lash', null, { disabled: !t || !can('tab.pay'), cls: 'is-pay' });
+    payBtn.addEventListener('click', () => t && payTab(t, payBtn, () => { S.sel = ''; load(); }));
+    const print = t && can('bill.print') && t.rounds.some((o) => o.status === 'qabul')
+      ? printCtl({ tabId: t.id }, 'kc-btn is-print')
+      : btn('🖨', 'Chop etish', null, { disabled: true, cls: 'is-print' });
+    bar.replaceChildren(
+      btn('⋮', 'Amallar', () => t && openTabActions(t, { meId: `tg:${profile?.id}`, onChanged: (r, a) => { poll(); if (a === 'split') S.sel = r.tab.id; load(); }, extra: kassaExtra(t) }), { disabled: !t, cls: 'is-more' }),
+      btn('✕', 'Chek o‘chirish', () => t && cancelTabDialog(t), { disabled: !t || !can('tab.cancel'), cls: 'is-cancel' }),
+      btn('✎', 'Ochish', () => t && open(t), { disabled: !t, cls: 'is-open' }),
+      el('span', { className: 'kc-gap' }),
+      print, payBtn);
+  }
+  const when = (iso) => (state.histDays > 1 && iso && new Date(iso).toDateString() !== new Date().toDateString() ? `${new Date(iso).toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit' })} ` : '');
+  function paint() {
+    if (!tbody.isConnected && tabs.length) return;
+    paintChips();
+    paintHead();
+    const list = shown();
+    tbody.replaceChildren(...(list.length ? list.map((t) => {
+      const billed = !closed && billedOf(t);
+      const on = t.id === S.sel;
+      const tr = el('tr', { className: `kc-row${on ? ' is-on' : ''}${billed ? ' is-billed' : ''}${t.pending && !closed ? ' has-pending' : ''}${t.cancelled ? ' is-cancelled' : ''}`, tabIndex: 0, ariaSelected: String(on) },
+        el('td', { className: 'is-no', textContent: t.number || '—' }),
+        el('td', {}, `${t.hall ? `${t.hall.toUpperCase()} / ` : ''}${shortLabel(t)}`, t.kind === 'saboy' ? el('small', { className: 'kc-tag', textContent: '↗ o‘zim bilan' }) : '',
+          closed && t.cancelled ? el('small', { className: 'kc-tag is-new', textContent: '🗑 o‘chirilgan' }) : '',
+          closed && t.mergedInto ? el('small', { className: 'kc-tag', textContent: 'qo‘shilgan' }) : '',
+          closed && t.payment?.label ? el('small', { className: 'kc-tag is-pay', textContent: t.payment.label }) : '',
+          !closed && kpDraftCount(t.id) ? el('small', { className: 'kc-tag is-draft', textContent: '✎ yuborilmagan' }) : '', !closed && t.pending ? el('small', { className: 'kc-tag is-new', textContent: 'yangi' }) : '',
+          !closed && t.call && !t.call.ack ? el('small', { className: 'kc-tag is-new', textContent: t.call.kind === 'bill' ? '🧾 hisob so‘radi' : '🔔' }) : ''),
+        el('td', { className: t.waiterName ? '' : 'muted', textContent: t.waiterName || '—' }),
+        closed
+          ? el('td', { className: 'is-num' }, el('small', { className: 'kc-from', textContent: `${fmtTime(t.openedAt)} –` }), `${when(t.closedAt)}${fmtTime(t.closedAt)}`)
+          : el('td', { className: 'is-num' }, billed ? el('small', { className: 'kc-billed', textContent: fmtTime(t.billPrintedAt) }) : '', fmtTime(t.openedAt)),
+        el('td', { className: 'is-num is-sum', textContent: money(closed ? sumOf(t) : t.total) }));
+      tr.addEventListener('click', () => {
+        if (S.sel === t.id && tr.classList.contains('is-on')) return open(t); // ikkinchi bosish — ochiladi
+        S.sel = t.id;
+        paint();
+      });
+      tr.addEventListener('dblclick', () => open(t));
+      tr.addEventListener('keydown', (e) => { if (e.key === 'Enter') open(t); });
+      return tr;
+    }) : [el('tr', {}, el('td', { colSpan: 5, className: 'kc-empty', textContent: tabs.length ? 'Topilmadi' : closed ? 'Bu davrda yopilgan chek yo‘q' : 'Ochiq chek yo‘q — “+ Qo‘shish” yoki “Stol”' }))]));
+    // yopilganlarda jami — faqat to'langanlar (o'chirilgan va qo'shilganlar emas)
+    totalEl.textContent = money(list.reduce((s2, t) => s2 + (closed ? (t.cancelled || t.mergedInto ? 0 : t.total || 0) : t.total || 0), 0));
+    paintDetail();
+    paintBar();
+  }
+  search.addEventListener('input', () => {
+    S.q = search.value;
+    paint();
+  });
+  async function load() {
+    stopView();
+    try {
+      ({ items: tabs } = await api(closed ? `/api/kassa/tabs?scope=closed&days=${state.histDays}` : '/api/kassa/tabs'));
+    } catch (e) {
+      if (gate(e)) return;
+      return tbody.replaceChildren(el('tr', {}, el('td', { colSpan: 5, className: 'form-error', textContent: e.message })));
+    }
+    if (!tbody.isConnected) return;
+    if (S.sel && !tabs.some((t) => t.id === S.sel)) S.sel = '';
+    paint();
+    if (closed) return;
+    api(withP('/api/kassa/shift?brief=1')).then((r) => paintShiftBar(shiftBar, r, { warnOnly: true })).catch(() => {});
+    viewTimer = setTimeout(load, nextDelay());
+    viewReload = () => tbody.isConnected && !document.querySelector('dialog[open]') && load();
+  }
+  screenHead('cheklar', { title: closed ? 'Yopilgan cheklar' : 'Ochiq cheklar', sub: (siteInfo.name || '').toUpperCase() });
+  app.replaceChildren(el('div', { className: `kc${closed ? ' is-closed' : ''}` },
+    shiftBar,
+    strip || '',
+    el('div', { className: 'kc-body' },
+      el('section', { className: 'kc-list' },
+        el('div', { className: 'kc-tools' }, seg(), search, chips),
+        el('div', { className: 'kc-table-wrap' }, el('table', { className: 'kc-table' }, thead, tbody)),
+        el('div', { className: 'kc-total' }, el('span', { textContent: closed ? '💵 TO‘LANGAN' : '💵 JAMI' }), totalEl)),
+      detail),
+    bar));
+  tbody.append(el('tr', {}, el('td', { colSpan: 5, className: 'kc-empty', textContent: 'Yuklanmoqda…' })));
+  await load();
+}
+
 /* ───────── Stollar ───────── */
 function alertsStrip(onChange) {
   const box = el('div', { className: 'k-alerts' });
@@ -152,38 +388,38 @@ function alertsStrip(onChange) {
 
 async function viewFloor() {
   const box = el('div', { className: 'floor' });
-  const stats = el('div', { className: 'staff-stats' });
-  const shiftBar = el('div', { className: 'shift-bar', hidden: true });
-  const reload = () => load();
-  const strip = alertsStrip(reload);
-  onLive = () => strip.paint();
   let data = null;
-  const newOrder = (t) => (can('order.create') ? openPos({ title: `${t.name} · yangi buyurtma`, target: 'table', tableId: t.id, allowTakeaway: true, onDone: (r) => { poll(); location.hash = `hisob=${r.tabId}`; } }) : alert('Buyurtma kiritishga ruxsatingiz yo‘q.'));
-  const tableBtn = (t) => el('button', {
-    type: 'button', className: `floor-table${t.tab ? ' is-busy' : ''}${t.tab?.billPrinted ? ' is-billed' : ''}${t.tab?.pending ? ' has-pending' : ''}${t.tab?.kind === 'saboy' ? ' is-saboy' : ''}`,
+  const newOrder = (t) => (can('order.create') ? (location.hash = `yangi=${t.id}`) : alert('Buyurtma kiritishga ruxsatingiz yo‘q.'));
+  // stol: katta raqam; band — ko'k, pastida ofitsiant; chek chiqqan — qizil; tasdiqlanmagan buyurtma — qizil nuqta
+  const tableBtn = (t, hall = '') => numTile(t, {
     onclick: () => (t.tab ? (location.hash = `hisob=${t.tab.id}`) : newOrder(t)),
-  },
-  el('span', { className: 'floor-name', textContent: `${t.tab?.kind === 'saboy' ? '🥡 ' : ''}${t.name}` }),
-  el('span', { className: 'floor-meta', textContent: t.tab ? (t.tab.total ? formatPrice(t.tab.total) : 'tasdiqlanmagan') : '+ buyurtma' }),
-  t.tab ? el('span', { className: `floor-waiter${t.tab.waiterName ? '' : ' is-none'}`, textContent: t.tab.waiterName ? `👤 ${t.tab.waiterName}` : 'ofitsiant yo‘q' }) : '',
-  t.tab?.billPrinted ? el('span', { className: 'floor-billed', textContent: '🧾 chek chiqdi' }) : '',
-  t.tab?.splits ? el('span', { className: 'floor-billed floor-splits', textContent: `✂ +${t.tab.splits} chek` }) : '',
-  t.hall && hallKey === OPEN ? el('span', { className: 'floor-hall-tag', textContent: t.hall }) : '',
-  t.tab?.pending ? el('span', { className: 'floor-dot', ariaLabel: 'yangi buyurtma bor' }) : '',
-  t.tab?.call && !t.tab.call.ack ? el('span', { className: 'floor-bell', textContent: t.tab.call.kind === 'bill' ? '🧾' : '🔔' }) : '');
+    cls: `${t.tab?.billPrinted ? ' is-billed' : ''}${t.tab?.pending ? ' has-pending' : ''}${t.tab?.kind === 'saboy' ? ' is-saboy' : ''}${kpDraftCount(t.tab ? t.tab.id : `new:${t.id}`) ? ' has-draft' : ''}`,
+    waiter: t.tab?.waiterName || '',
+    hall,
+    title: [hall, t.name, t.tab ? `${money(t.tab.total)} so‘m${t.tab.guests ? ` · ${t.tab.guests} kishi` : ''}` : 'bo‘sh — yangi buyurtma'].filter(Boolean).join(' · '),
+    badges: [
+      t.tab?.kind === 'saboy' ? el('span', { className: 'mt-ico', textContent: '🥡', ariaHidden: 'true' }) : '',
+      t.tab?.splits ? el('span', { className: 'mt-ico', textContent: `✂${t.tab.splits}`, title: `+${t.tab.splits} chek` }) : '',
+      t.tab?.call && !t.tab.call.ack ? el('span', { className: 'mt-bell', textContent: t.tab.call.kind === 'bill' ? '🧾' : '🔔' }) : '',
+      t.tab?.pending ? el('span', { className: 'floor-dot', ariaLabel: 'yangi buyurtma bor' }) : '',
+    ],
+  });
+  const key = () => (floorBy === 'waiter' ? waiterKey : hallKey);
+  const head = () => screenHead('stollar', { title: floorBy === 'waiter' ? 'Ofitsiantlar' : 'Zal', sub: data ? floorTitle(data, key(), floorBy).toUpperCase() : '' });
   function paint() {
     if (!data || !box.isConnected) return;
-    const tot = openTotals(data); // sayt hisoblari + Mison kassasida ochilganlari
-    // "ochiq stol" bosilsa — faqat band stollar ko'rinadi (qayta bosilsa — oldingi zal)
-    const openBtn = el('button', { type: 'button', className: `staff-stat is-link${hallKey === OPEN ? ' is-on' : ''}`, ariaPressed: String(hallKey === OPEN), onclick: () => { setHall(hallKey === OPEN ? (data.halls[0] ? String(data.halls[0].id) : OPEN) : OPEN); paint(); } },
-      el('strong', { textContent: tot.count }), el('span', { textContent: tot.mison ? `ochiq stol (${tot.mison} tasi Mison’da) ›` : 'ochiq stol ›' }));
-    const stat = (n, label, cls = '') => el('div', { className: `staff-stat ${cls}` }, el('strong', { textContent: n }), el('span', { textContent: label }));
-    stats.replaceChildren(openBtn, stat(money(tot.sum), data.mison ? 'ochiq hisoblar (Mison bilan), so‘m' : 'ochiq hisoblar, so‘m'), stat(live.items.filter((o) => o.status === 'yangi').length, 'tasdiqlanmagan', live.items.some((o) => o.status === 'yangi') ? 'is-wait' : ''));
+    head();
     box.replaceChildren(!data.halls.length && !data.loose.length ? el('p', { className: 'empty-line', textContent: 'Stollar hali kiritilmagan va ochiq hisob yo‘q.' })
-      : floorLayout({ data, key: hallKey, tableBtn, onKey: (k) => { setHall(k); paint(); } }));
+      : floorLayout({ data, key: key(), tableBtn, look: 'mison', by: floorBy, onKey: (k) => {
+        if (floorBy === 'waiter') waiterKey = k;
+        else setHall(k);
+        paint();
+      } }));
+    for (const b of bar.querySelectorAll('[data-by]')) b.classList.toggle('is-on', b.dataset.by === floorBy);
   }
   async function load() {
     stopView();
+    checkShift().then(relock);
     try {
       data = await api(withP('/api/staff/tables'));
     } catch (e) {
@@ -191,22 +427,141 @@ async function viewFloor() {
       return box.replaceChildren(el('p', { className: 'form-error', textContent: e.message }));
     }
     if (!box.isConnected) return;
+    const sc = [box.querySelector('.floor2-main')?.scrollTop || 0, box.querySelector('.floor-halls')?.scrollTop || 0];
     paint();
-    api(withP('/api/kassa/shift?brief=1')).then((r) => paintShiftBar(shiftBar, r)).catch(() => {});
+    // yangilanganda surilgan joy saqlanadi
+    const m = box.querySelector('.floor2-main');
+    const h = box.querySelector('.floor-halls');
+    if (m) m.scrollTop = sc[0];
+    if (h) h.scrollTop = sc[1];
     viewTimer = setTimeout(load, nextDelay());
     viewReload = () => box.isConnected && load();
   }
-  const saboyBtn = can('order.create') ? el('button', { type: 'button', className: 'btn', textContent: '🥡 Saboy buyurtma', onclick: () => openPos({ title: 'Saboy (olib ketish)', target: 'saboy', onDone: (r) => { poll(); location.hash = `hisob=${r.tabId}`; } }) }) : '';
-  app.replaceChildren(el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Stollar' }), saboyBtn), shiftBar, strip, stats, box);
+  const barBtn = (icon, label, onclick, { cls = '', by = '', disabled = false } = {}) => {
+    const b = el('button', { type: 'button', className: `kc-btn${cls ? ` ${cls}` : ''}`, title: label, disabled, onclick },
+      el('b', { textContent: icon, ariaHidden: 'true' }), el('span', { textContent: label }));
+    if (by) b.dataset.by = by;
+    return b;
+  };
+  const by = (v) => () => {
+    if (floorBy === v) return;
+    floorBy = v;
+    box.querySelector('.floor2-main')?.scrollTo(0, 0);
+    paint();
+  };
+  const bar = el('footer', { className: 'kc-bar kf-bar' },
+    barBtn('‹', 'Cheklar', () => { location.hash = 'cheklar'; }, { cls: 'is-back' }),
+    barBtn('🪑', 'Stollar', by('hall'), { cls: 'is-tab', by: 'hall' }),
+    barBtn('👥', 'Ofitsiantlar', by('waiter'), { cls: 'is-tab', by: 'waiter' }),
+    can('order.create') ? barBtn('+', 'Yangi buyurtma', () => newOrderPicker(), { cls: 'is-new' }) : '',
+    el('span', { className: 'kc-gap' }),
+    barBtn('💡', 'Stol rangi', colorsDialog, { cls: 'is-colors' }));
+  head();
+  app.replaceChildren(el('div', { className: 'kf' }, box, bar));
   box.append(el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
   await load();
 }
 
+// Stol ranglari nimani bildiradi
+function colorsDialog() {
+  const s = (cls, no, waiter, text) => el('div', { className: 'kf-color' },
+    el('span', { className: `floor-table mt${cls}` }, el('span', { className: 'mt-no', textContent: no }), waiter ? el('span', { className: 'mt-waiter', textContent: waiter }) : ''),
+    el('span', { textContent: text }));
+  toolDialog('Stol ranglari', el('div', { className: 'kf-colors' },
+    s('', '1', '', 'Bo‘sh stol — bosilsa, yangi buyurtma'),
+    s(' is-busy', '2', 'Ofitsiant', 'Band — pastida ofitsiant ismi'),
+    s(' is-busy is-billed', '3', 'Ofitsiant', 'Hisob cheki chiqarilgan'),
+    s(' is-busy has-pending', '4', 'Ofitsiant', 'Tasdiqlanmagan yangi buyurtma bor (qizil nuqta)'),
+    s(' has-draft', '5', '', 'Kassada yozilgan, hali yuborilmagan taom bor'),
+    s(' is-busy is-mison', '6', 'Ofitsiant', 'Mison kassasining o‘zida ochilgan hisob')));
+}
+
 // Smena holati (stollar tepasida): ochilmagan bo'lsa — ogohlantirish va "Smena ochish"
-function paintShiftBar(bar, r) {
+/* ───────── Smena qulfi: kassa smena ochish bilan boshlanadi ─────────
+   Admin → To'lovlar → "Kassa smena ochish bilan boshlansin" (standart: yoqilgan). Smena yopiq bo'lsa kassa
+   sahifasi (kompyuter dasturi ham) faqat "Smenani ochish" oynasini ko'rsatadi; "Smena" va "Sozlamalar" ochiq qoladi. */
+const SHIFT = { known: false, open: false, gate: false };
+function noteShift(r) {
+  if (!r) return;
+  SHIFT.known = true;
+  SHIFT.open = Boolean(r.current) && r.current.status !== 'closed';
+  SHIFT.gate = r.gate === true;
+}
+async function checkShift() {
+  try {
+    noteShift(await api(withP('/api/kassa/shift?brief=1')));
+  } catch {}
+}
+const shiftLocked = (tab = currentTab()) => SHIFT.gate && SHIFT.known && !SHIFT.open && !['smena', 'sozlamalar'].includes(tab);
+// ochiq turgan oynada smena yopilib qolsa (boshqa kassada Z) — qulf oynasiga
+const relock = () => shiftLocked() && !document.querySelector('dialog[open]') && route();
+
+function viewShiftGate() {
+  stopView();
+  onLive = null;
+  $('#kassa-tabs').hidden = true;
+  screenHead('');
+  const cash = el('input', { id: 'gate-cash', type: 'text', inputMode: 'numeric', autocomplete: 'off', placeholder: '0', className: 'gate-cash', ariaLabel: 'Boshlang‘ich naqd' });
+  cash.addEventListener('input', () => {
+    const d = cash.value.replace(/\D/g, '').slice(0, 10);
+    cash.value = d ? String(Number(d)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ') : '';
+  });
+  const err = el('p', { className: 'form-error', role: 'alert', hidden: true });
+  const go = el('button', { type: 'submit', className: 'btn btn-pay btn-wide gate-open', textContent: 'Smenani ochish' });
+  const form = el('form', { className: 'gate-form', noValidate: true },
+    el('label', { htmlFor: 'gate-cash', textContent: 'Kassadagi boshlang‘ich naqd (mayda pul)' }),
+    el('div', { className: 'gate-cash-row' }, cash, el('span', { textContent: 'so‘m' })), err, go);
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    err.hidden = true;
+    go.disabled = true;
+    go.textContent = 'Ochilmoqda…';
+    try {
+      const r = await api('/api/kassa/shift/open', { method: 'POST', body: JSON.stringify({ openingCash: Number(cash.value.replace(/\D/g, '')) || 0 }) });
+      Object.assign(SHIFT, { known: true, open: true });
+      toastDone(`Smena #${r.shift?.number || ''} ochildi`);
+      route();
+    } catch (ex) {
+      if (gate(ex)) return;
+      if (ex.status === 409) { // boshqa kassa allaqachon ochgan
+        await checkShift();
+        if (!shiftLocked()) return route();
+      }
+      err.textContent = ex.message;
+      err.hidden = false;
+      go.disabled = false;
+      go.textContent = 'Smenani ochish';
+    }
+  });
+  const link = (label, onclick) => el('button', { type: 'button', className: 'btn-link', textContent: label, onclick });
+  app.replaceChildren(el('div', { className: 'shift-gate' },
+    el('div', { className: 'shift-gate-card' },
+      el('span', { className: 'shift-gate-icon', ariaHidden: 'true', textContent: '🔒' }),
+      el('h1', { textContent: 'Smena yopiq' }),
+      el('p', { className: 'muted', textContent: `${profile?.name ? `${profile.name}, k` : 'K'}assada ishlash uchun avval smenani oching.` }),
+      can('shift.open') ? form : el('p', { className: 'notice', textContent: 'Smenani ochishga ruxsatingiz yo‘q — kassir yoki admin ochsin. Ochilishi bilan kassa o‘zi ishga tushadi.' }),
+      el('div', { className: 'shift-gate-links' },
+        canAny('reports.view', 'shift.close') ? link('Oldingi smenalar', () => { location.hash = 'smena'; }) : '',
+        link('⚙ Sozlamalar', () => { location.hash = 'sozlamalar'; }),
+        link('🔁 Boshqa xodim', () => logout())))));
+  // boshqa kassada ochilsa — shu yerda ham o'zi ochiladi (yozilgan summa o'chmaydi)
+  const wait = async () => {
+    await checkShift();
+    if (!app.contains(form) && !app.querySelector('.shift-gate')) return;
+    if (!shiftLocked()) return route();
+    viewTimer = setTimeout(wait, 20_000);
+  };
+  viewTimer = setTimeout(wait, 20_000);
+  setTimeout(() => cash.isConnected && cash.focus({ preventScroll: true }), 60);
+}
+
+function paintShiftBar(bar, r, { warnOnly = false } = {}) {
+  noteShift(r);
+  if (relock()) return;
   if (!bar.isConnected) return;
   const c = r.current;
-  bar.hidden = false;
+  bar.hidden = warnOnly && Boolean(c); // ochiq cheklarda faqat smena ochilmagan bo'lsa ko'rinadi
+  if (bar.hidden) return;
   bar.className = `shift-bar${c ? '' : ' is-warn'}`;
   bar.replaceChildren(
     el('span', { textContent: c ? `🟢 Smena #${c.number} · ${fmtTime(c.openedAt)} dan · ${c.openedByName}${c.auto ? ' (o‘zi ochildi)' : ''}` : `⚠️ Smena ochilmagan${r.required ? ' — to‘lov olinmaydi' : ' — birinchi to‘lov smenani o‘zi ochadi'}` }),
@@ -214,11 +569,10 @@ function paintShiftBar(bar, r) {
 }
 
 /* ───────── Stol hisobi: hisobni yopish oynasi ─────────
-   Yuqorida — asboblar paneli (+ buyurtma, saboy, chegirma, xizmat haqi, ofitsiant, ko'chirish, birlashtirish, ⚙ sozlamalar);
+   Yuqorida — asboblar paneli (+ buyurtma, saboy, chegirma, xizmat haqi, ofitsiant, ko'chirish, birlashtirish);
+   ⚙ Sozlamalar — hisob ichida emas, sarlavhadagi alohida tugma (Stollar, Smena, Tarix yonida);
    chapda — barcha ochiq stollar (raqami, zali, ofitsianti, summasi); o'ngda — tanlangan stol buyurtmalari;
    pastda — "Chek chiqarish" (kassa printeri) va "To'lov" (usulni tanlash → tasdiqlash → hisob yopiladi). */
-let listHall = '';
-let listScroll = 0;
 // "Стол 5" → "5", "Стол 5 + Стол 6" → "5+6", saboy → 🥡
 // bo'lingan chek: "Стол 5 · 2-chek" → "5/2"
 const tableNo = (t) => {
@@ -233,50 +587,7 @@ const billedOf = (t) => {
 const shortLabel = (t) => (t.hall && String(t.tableLabel).startsWith(`${t.hall} · `) ? t.tableLabel.slice(t.hall.length + 3) : t.tableLabel);
 const byTable = (a, b) => String(a.hall || '').localeCompare(String(b.hall || ''), 'ru') || String(a.tableLabel).localeCompare(String(b.tableLabel), 'ru', { numeric: true });
 
-// Hisobni bo'lish: qaysi taomdan nechtasi yangi chekka o'tadi (masalan, ikki do'st alohida to'laydi)
-function splitBox(tab, act) {
-  const rows = tab.rounds.filter((o) => o.status === 'qabul').flatMap((o) => o.items.map((i) => ({ o, i, pick: 0 })));
-  const sumEl = el('strong', { className: 'split-sum' });
-  const go = el('button', { type: 'button', className: 'btn btn-wide split-go' });
-  const err = el('p', { className: 'form-error', role: 'alert', hidden: true });
-  const paint = () => {
-    const sum = rows.reduce((s, r) => s + (r.i.unit === 'kg' ? (r.pick ? r.i.sum : 0) : Math.round((r.i.sum * r.pick) / r.i.qty)), 0);
-    const n = rows.filter((r) => r.pick).length;
-    sumEl.textContent = formatPrice(sum);
-    go.disabled = !n;
-    go.textContent = n ? `✂ Yangi chekka o‘tkazish · ${formatPrice(sum)}` : 'Taomlarni tanlang';
-  };
-  const line = (r) => {
-    const qty = el('span', { className: 'split-n' });
-    const show = () => {
-      qty.textContent = r.i.unit === 'kg' ? (r.pick ? 'hammasi' : '—') : `${r.pick} / ${r.i.qty}`;
-      li.classList.toggle('is-on', r.pick > 0);
-      paint();
-    };
-    const step = (d) => {
-      r.pick = r.i.unit === 'kg' ? (r.pick ? 0 : 1) : Math.max(0, Math.min(r.i.qty, r.pick + d));
-      show();
-    };
-    const li = el('li', { className: 'split-row' },
-      el('span', { className: 'split-name' }, el('strong', { textContent: r.i.name }), el('small', { textContent: `#${r.o.number} · ${qtyText(r.i)} · ${formatPrice(r.i.sum)}` })),
-      el('span', { className: 'split-step' },
-        el('button', { type: 'button', ariaLabel: 'Kamaytirish', textContent: '−', onclick: () => step(-1) }), qty,
-        el('button', { type: 'button', ariaLabel: 'Ko‘paytirish', textContent: '+', onclick: () => step(1) }),
-        r.i.unit === 'kg' ? '' : el('button', { type: 'button', className: 'split-all', textContent: 'Hammasi', onclick: () => { r.pick = r.i.qty; show(); } })));
-    show();
-    return li;
-  };
-  go.addEventListener('click', () => act(go, 'split', { lines: rows.filter((r) => r.pick).map((r) => ({ orderId: r.o.id, idx: r.i.idx, qty: r.i.unit === 'kg' ? r.i.qty : r.pick })) }, (r) => {
-    poll();
-    toastDone(`${r.tab.tableLabel} ochildi · ${formatPrice(r.tab.total)}${r.misonOrders ? ' · Mison kassasida ham chekni bo‘ling' : ''}`);
-    location.hash = `hisob=${r.tab.id}`;
-  }));
-  paint();
-  return el('div', { className: 'ctl split-box' },
-    el('p', { className: 'muted small', textContent: 'Yangi chekka o‘tadigan taomlarni tanlang. Har bir chek alohida to‘lanadi; taomlar qayta pishirilmaydi.' }),
-    rows.length ? el('ul', { className: 'split-list' }, rows.map(line)) : el('p', { className: 'k-empty', textContent: 'Qabul qilingan taom yo‘q.' }),
-    el('div', { className: 'split-foot' }, el('span', { textContent: 'Yangi chek:' }), sumEl), go, err);
-}
+const kgNum = (q) => String(Math.round(q * 1000) / 1000).replace('.', ',');
 
 function toolDialog(title, body) {
   const dlg = el('dialog', { className: 'k-dlg' },
@@ -295,18 +606,29 @@ async function viewTab(id) {
   stopView();
   onLive = null;
   const seq = ++renderSeq;
-  const oldRows = app.querySelector('.k-rows');
-  if (oldRows) listScroll = oldRows.scrollLeft || oldRows.scrollTop;
   let tab;
-  let open = [];
-  let staff = [];
   let floor = { halls: [] };
+  // yangi buyurtma (bo'sh stol yoki saboy): hisob hali yo'q — chek bo'sh, birinchi "Oshxonaga yuborish" hisobni ochadi
+  const isNewId = String(id).startsWith('new:');
   try {
-    [{ tab }, { items: open }, { items: staff }, floor] = await Promise.all([api(`/api/kassa/tabs/${encodeURIComponent(id)}`), api('/api/kassa/tabs'), api('/api/kassa/staff'),
-      can('tab.move') ? api('/api/staff/tables').catch(() => ({ halls: [] })) : { halls: [] }]);
+    if (isNewId) {
+      floor = await api('/api/staff/tables').catch(() => ({ halls: [] }));
+      const tid = String(id).slice(4);
+      const saboy = tid === 'saboy';
+      let hall = '';
+      let name = saboy ? 'Saboy (olib ketish)' : '';
+      for (const h of floor.halls || []) for (const t of h.tables) if (String(t.id) === tid) { hall = h.name; name = t.name; }
+      if (!name) throw new Error('Stol topilmadi');
+      const busy = (floor.halls || []).flatMap((h) => h.tables).find((t) => String(t.id) === tid && t.tab);
+      if (busy) return void (location.hash = `hisob=${busy.tab.id}`); // boshqa kassa/ofitsiant ochib qo'ygan
+      tab = { id, isNew: true, newTarget: saboy ? 'saboy' : 'table', tableId: saboy ? '' : tid, status: 'open', kind: saboy ? 'saboy' : 'table', rounds: [], subtotal: 0, total: 0, pending: 0, service: 0, servicePct: 0, discountAmt: 0,
+        hall, tableLabel: hall ? `${hall} · ${name}` : name, openedAt: new Date().toISOString() };
+    } else {
+      ({ tab } = await api(`/api/kassa/tabs/${encodeURIComponent(id)}`));
+    }
   } catch (e) {
     if (seq !== renderSeq) return;
-    return gate(e) || app.replaceChildren(el('div', { className: 'empty-state' }, el('h2', { textContent: e.message }), backTo('stollar')));
+    return gate(e) || app.replaceChildren(el('div', { className: 'empty-state' }, el('h2', { textContent: e.message }), backTo('cheklar')));
   }
   if (seq !== renderSeq) return;
   const err = el('p', { className: 'form-error', role: 'alert', hidden: true });
@@ -330,12 +652,6 @@ async function viewTab(id) {
   const pendingRounds = tab.rounds.filter((o) => o.status === 'yangi');
 
   /* — to'lov — */
-  const payRows = [
-    ['Taomlar', formatPrice(tab.subtotal)],
-    ...(tab.takeaway && tab.kind !== 'saboy' ? [['shundan saboy (foizsiz)', formatPrice(tab.takeaway)]] : []),
-    ...(tab.discountAmt ? [[`Chegirma ${tab.discount?.type === 'pct' ? pctText(tab.discount.value) : ''}${tab.discount?.reason ? ` · ${tab.discount.reason}` : ''}`, `−${formatPrice(tab.discountAmt)}`]] : []),
-    ...(tab.kind === 'saboy' ? [] : [[`Xizmat haqi ${pctText(tab.servicePct)}`, formatPrice(tab.service)]]),
-  ];
   const closeBtn = el('button', { type: 'button', className: 'btn btn-pay' }, el('span', { textContent: '✓ To‘lov' }), el('em', { textContent: formatPrice(tab.total) }));
   closeBtn.addEventListener('click', async () => {
     const pay = await payDialog({ title: tab.tableLabel, total: tab.total, pending: tab.pending });
@@ -347,7 +663,7 @@ async function viewTab(id) {
       if (r.print?.printed && r.print.self) printHere();
       const change = r.tab.payment?.change ? ` · qaytim ${formatPrice(r.tab.payment.change)}` : '';
       toastDone(`${tab.tableLabel} yopildi · ${formatPrice(tab.total)} · ${r.tab.payment?.label || ''}${change}${r.print?.printed ? ' · chek chiqyapti' : ''}`);
-      location.hash = 'stollar';
+      location.hash = 'cheklar';
     });
     closeBtn.firstChild.textContent = label;
   });
@@ -356,170 +672,354 @@ async function viewTab(id) {
     viewTab(tab.id);
   };
 
-  /* — sozlash oynalari (asboblar panelidan ochiladi) — */
-  const ctl = {};
-  if (isOpen) {
-    const pct = el('input', { id: 'svc-pct', type: 'number', min: 0, max: 50, step: 0.5, value: tab.servicePct, inputMode: 'decimal' });
-    const pctBtn = el('button', { type: 'button', className: 'btn btn-small', textContent: 'Qo‘llash' });
-    pctBtn.addEventListener('click', () => act(pctBtn, 'service', { pct: Number(pct.value) }));
-    const waiter = el('select', { id: 'svc-waiter' }, el('option', { value: '', textContent: '— tanlang —' }),
-      staff.map((s) => el('option', { value: s.id, textContent: `${s.name}${s.role === 'cashier' ? ' (kassir)' : ''}`, selected: s.id === tab.waiterId })));
-    const wBtn = el('button', { type: 'button', className: 'btn btn-small', textContent: 'Saqlash' });
-    wBtn.addEventListener('click', () => waiter.value && act(wBtn, 'waiter', { staffId: waiter.value }));
-    const others = open.filter((t) => t.id !== tab.id);
-    const src = el('select', { id: 'svc-merge' }, el('option', { value: '', textContent: others.length ? '— stolni tanlang —' : 'boshqa ochiq stol yo‘q' }),
-      others.map((t) => el('option', { value: t.id, textContent: `${t.tableLabel} · ${formatPrice(t.total)}` })));
-    const mBtn = el('button', { type: 'button', className: 'btn btn-small', textContent: 'Qo‘shish', disabled: !others.length });
-    mBtn.addEventListener('click', () => {
-      const o = others.find((t) => t.id === src.value);
-      if (o && confirm(`${o.tableLabel} hisobi ${tab.tableLabel} hisobiga qo‘shilsinmi? Bitta chek bo‘ladi.`)) act(mBtn, 'merge', { sourceId: o.id });
-    });
-    // chegirma: foiz yoki summa + sabab
-    const dType = el('select', { id: 'disc-type', ariaLabel: 'Chegirma turi' }, el('option', { value: 'pct', textContent: '%' }), el('option', { value: 'sum', textContent: 'so‘m' }));
-    const dVal = el('input', { id: 'disc-val', type: 'text', inputMode: 'decimal', placeholder: '10', value: tab.discount ? String(tab.discount.value) : '' });
-    const dWhy = el('input', { id: 'disc-why', type: 'text', maxLength: 120, placeholder: 'Sabab: doimiy mijoz, tug‘ilgan kun…', value: tab.discount?.reason || '' });
-    if (tab.discount) dType.value = tab.discount.type;
-    const dBtn = el('button', { type: 'button', className: 'btn btn-small', textContent: 'Qo‘llash' });
-    dBtn.addEventListener('click', () => act(dBtn, 'discount', { type: dType.value, value: dVal.value, reason: dWhy.value }));
-    const dOff = tab.discount ? el('button', { type: 'button', className: 'btn-link danger', textContent: 'Chegirmani olib tashlash', onclick: (e) => act(e.currentTarget, 'discount', { type: 'pct', value: 0 }) }) : '';
-    // stolni ko'chirish: bo'sh stollar
-    const free = (floor.halls || []).flatMap((h) => h.tables.filter((t) => !t.tab).map((t) => ({ ...t, hall: h.name })));
-    const mv = el('select', { id: 'svc-move' }, el('option', { value: '', textContent: free.length ? '— bo‘sh stolni tanlang —' : 'bo‘sh stol yo‘q' }),
-      free.map((t) => el('option', { value: t.id, textContent: `${t.hall} · ${t.name}` })));
-    const mvBtn = el('button', { type: 'button', className: 'btn btn-small', textContent: 'Ko‘chirish', disabled: !free.length });
-    mvBtn.addEventListener('click', () => {
-      const t = free.find((x) => String(x.id) === mv.value);
-      if (t && confirm(`${tab.tableLabel} hisobi ${t.hall} · ${t.name} stoliga ko‘chirilsinmi?`)) {
-        act(mvBtn, 'move', { tableId: t.id }, (r) => {
-          toastDone(`${r.from} → ${r.tab.tableLabel}${r.misonOrders ? ' · Mison kassasida ham stolni almashtiring' : ''}`);
-          viewTab(tab.id);
-        });
-      }
-    });
-    const dErr = () => el('p', { className: 'form-error', role: 'alert', hidden: true });
-    if (can('tab.discount')) {
-      ctl.discount = el('div', { className: 'ctl' }, el('label', { htmlFor: 'disc-val', textContent: 'Foiz yoki summa' }),
-        el('div', { className: 'chips quick-chips' }, [5, 10, 15, 20].map((v) => el('button', { type: 'button', textContent: `${v}%`, onclick: () => { dType.value = 'pct'; dVal.value = v; dWhy.focus(); } }))),
-        el('div', { className: 'ctl-row' }, dVal, dType), el('div', { className: 'ctl-row' }, dWhy, dBtn), dOff, dErr());
-    }
-    if (can('tab.service')) {
-      ctl.service = el('div', { className: 'ctl' }, el('label', { htmlFor: 'svc-pct', textContent: 'Xizmat foizi' }),
-        el('div', { className: 'chips quick-chips' }, [0, 10, 12, 15].map((v) => el('button', { type: 'button', textContent: `${v}%`, ariaPressed: String(v === tab.servicePct), onclick: (e) => { pct.value = v; act(e.currentTarget, 'service', { pct: v }); } }))),
-        el('div', { className: 'ctl-row' }, pct, pctBtn), dErr());
-    }
-    if (can('tab.waiter')) ctl.waiter = el('div', { className: 'ctl' }, el('label', { htmlFor: 'svc-waiter', textContent: 'Stolga xizmat qiladigan ofitsiant' }), el('div', { className: 'ctl-row' }, waiter, wBtn), dErr());
-    if (can('tab.move') && tab.kind !== 'saboy') ctl.move = el('div', { className: 'ctl' }, el('label', { htmlFor: 'svc-move', textContent: 'Mijoz boshqa stolga o‘tdi — hisob o‘sha stolga ko‘chadi' }), el('div', { className: 'ctl-row' }, mv, mvBtn), dErr());
-    if (can('tab.split')) ctl.split = splitBox(tab, act);
-    if (can('tab.merge')) ctl.merge = el('div', { className: 'ctl' }, el('label', { htmlFor: 'svc-merge', textContent: 'Boshqa stolni shu hisobga qo‘shish (bitta chek)' }), el('div', { className: 'ctl-row' }, src, mBtn), dErr());
-  }
-
-  /* — asboblar paneli — */
-  const tool = (icon, label, onclick, { primary = false, back = false, disabled = false, cls = '' } = {}) => el('button', {
-    type: 'button', className: `k-tool${primary ? ' is-primary' : ''}${back ? ' is-back' : ''}${cls ? ` ${cls}` : ''}`, disabled, onclick,
-  }, el('b', { textContent: icon, ariaHidden: 'true' }), el('span', { textContent: label }));
+  /* — ⋮ amallar: buyurtmani o'zgartirish (ofitsiant oynasidagi bilan bir xil) + kassaga xos: olib tashlash, chekni o'chirish — */
   const canAdd = isOpen && can('order.create');
-  const dlgTool = (key, icon, label, title) => (ctl[key] ? tool(icon, label, () => toolDialog(title, ctl[key]), { cls: `is-${key}` })
-    : !isOpen && can(`tab.${key}`) ? tool(icon, label, null, { disabled: true }) : '');
-  const toolbar = el('div', { className: 'k-toolbar', role: 'toolbar', ariaLabel: 'Hisob amallari' },
-    tool('←', 'Stollar', () => (location.hash = 'stollar'), { back: true }),
-    can('order.create') ? tool('+', 'Buyurtma', () => openPos({ title: `${tab.tableLabel} · qo‘shimcha`, target: 'tab', tabId: tab.id, allowTakeaway: tab.kind !== 'saboy', onDone: after }), { primary: true, disabled: !canAdd }) : '',
-    can('order.create') && tab.kind !== 'saboy' ? tool('🥡', 'Saboy', () => openPos({ title: `${tab.tableLabel} · saboy`, target: 'tab', tabId: tab.id, takeaway: true, allowTakeaway: true, onDone: after }), { disabled: !canAdd }) : '',
-    dlgTool('discount', '%', 'Chegirma', `Chegirma · ${tab.tableLabel}`),
-    tab.kind !== 'saboy' ? dlgTool('service', '½', 'Xizmat haqi', `Xizmat haqi · ${tab.tableLabel}`) : '',
-    dlgTool('waiter', '👤', 'Ofitsiant', `Ofitsiant · ${tab.tableLabel}`),
-    tab.kind !== 'saboy' ? dlgTool('move', '⇄', 'Ko‘chirish', `Stolni ko‘chirish · ${tab.tableLabel}`) : '',
-    dlgTool('split', '✂', 'Bo‘lish', `Hisobni bo‘lish · ${tab.tableLabel}`),
-    dlgTool('merge', '⧉', 'Birlashtirish', `Stollarni birlashtirish · ${tab.tableLabel}`),
-    can('order.void') ? tool('−', 'Olib tashlash', () => voidPicker(tab), { cls: 'is-void', disabled: !isOpen || !tab.rounds.some((o) => o.status === 'qabul' && o.items.length) }) : '',
-    can('tab.cancel') ? tool('🗑', 'Chekni o‘chirish', () => cancelTabDialog(tab), { cls: 'is-cancel', disabled: !isOpen }) : '',
-    el('span', { className: 'k-tool-gap' }),
-    tool('⚙', 'Sozlamalar', () => (location.hash = 'sozlamalar')));
-
-  /* — chap: ochiq stollar — */
-  const halls = [...new Set(open.map((t) => t.hall).filter(Boolean))].sort((a, b) => a.localeCompare(b, 'ru'));
-  if (listHall && !halls.includes(listHall)) listHall = '';
-  const rows = el('ul', { className: 'k-rows', ariaLabel: 'Ochiq stollar' });
-  const hallBar = el('div', { className: 'k-halls' });
-  const rowOf = (t) => {
-    const b = billedOf(t);
-    const flags = [
-      t.pending ? el('i', { className: 'is-new', textContent: 'yangi' }) : '',
-      t.call && !t.call.ack ? el('i', { className: 'is-call', textContent: t.call.kind === 'bill' ? '🧾 hisob' : '🔔' }) : '',
-      b ? el('i', { textContent: 'chek ✓' }) : '',
-      el('i', { textContent: fmtTime(t.openedAt) }),
-    ].filter(Boolean);
-    return el('li', {}, el('button', {
-      type: 'button', className: `k-row${t.id === tab.id ? ' is-on' : ''}${b ? ' is-billed' : ''}${t.kind === 'saboy' ? ' is-saboy' : ''}`, ...(t.id === tab.id ? { ariaCurrent: 'true' } : {}),
-      onclick: () => {
-        listScroll = rows.scrollLeft || rows.scrollTop;
-        location.hash = `hisob=${t.id}`;
-      },
-    },
-    el('span', { className: 'k-row-no', textContent: tableNo(t) }),
-    el('span', { className: 'k-row-main' },
-      el('strong', { textContent: shortLabel(t) }),
-      el('span', { textContent: [t.hall, t.waiterName ? `👤 ${t.waiterName}` : 'ofitsiant yo‘q'].filter(Boolean).join(' · ') })),
-    el('span', { className: 'k-row-side' },
-      el('strong', { className: 'k-row-sum', textContent: money(t.total) }),
-      el('span', { className: 'k-row-flags' }, ...flags))));
+  const actChanged = (r, a) => {
+    poll();
+    if (a === 'split') location.hash = `hisob=${r.tab.id}`;
+    else viewTab(tab.id);
   };
-  const paintRows = () => {
-    const list = open.filter((t) => !listHall || t.hall === listHall).sort(byTable);
-    rows.replaceChildren(...(list.length ? list.map(rowOf) : [el('li', { className: 'k-empty', textContent: 'Bu zalda ochiq stol yo‘q' })]));
-    hallBar.replaceChildren(...(halls.length > 1 ? ['', ...halls].map((h) => el('button', { type: 'button', ariaPressed: String(listHall === h), textContent: h || 'Hammasi', onclick: () => { listHall = h; listScroll = 0; paintRows(); } })) : []));
+  const actions = (start = '') => (tab.isNew ? toastDone('Avval taom yuboring — keyin chek ochiladi') : openTabActions(tab, { meId: `tg:${profile?.id}`, start, onChanged: actChanged, extra: kassaExtra(tab) }));
+
+  /* — yuborilmagan taomlar (menyudan bosilganlar) va tanlangan qator — */
+  const draft = draftOf(tab.id);
+  let sel = KP_SEL.get(tab.id) || null; // { kind: 'd', uid } | { kind: 's', oid, idx }
+  const setSel = (v) => {
+    sel = v;
+    KP_SEL.set(tab.id, v);
+    paintCheck();
   };
-  paintRows();
-  const total = open.reduce((s, t) => s + t.total, 0);
-  const list = el('aside', { className: 'k-list' },
-    el('div', { className: 'k-list-head' }, el('h2', {}, 'Ochiq stollar · ', el('b', { textContent: open.length })), el('span', { className: 'muted small', textContent: formatPrice(total) })),
-    hallBar, rows);
+  const selDraft = () => (sel?.kind === 'd' ? draft.find((l) => l.uid === sel.uid) || null : null);
+  const selSent = () => {
+    if (sel?.kind !== 's') return null;
+    const o = tab.rounds.find((x) => x.id === sel.oid);
+    const i = o?.items.find((x) => x.idx === sel.idx);
+    return o && i ? { o, i } : null;
+  };
+  const draftTotal = () => draft.reduce((s2, l) => s2 + kpLineSum(l), 0);
+  let takeawayDraft = KP_SABOY.get(tab.id) || false;
+  let commentDraft = KP_NOTE.get(tab.id) || '';
+  const busyFlag = { sending: false };
+  const sendBtn = el('button', { type: 'button', className: 'kp-bar-btn is-send' });
+  const send = async () => {
+    if (!draft.length || busyFlag.sending) return false;
+    busyFlag.sending = true;
+    err.hidden = true;
+    sendBtn.disabled = true;
+    try {
+      const r = await sendDraft(tab, draft, { takeaway: tab.kind === 'saboy' ? false : takeawayDraft, comment: commentDraft });
+      clearDraft(tab.id);
+      KP_SABOY.delete(tab.id);
+      KP_NOTE.delete(tab.id);
+      KP_SEL.delete(tab.id);
+      toastDone(`${tab.tableLabel}: oshxonaga yuborildi`);
+      poll();
+      if (tab.isNew && r.tabId) location.hash = `hisob=${r.tabId}`;
+      else viewTab(tab.id);
+      return true;
+    } catch (e) {
+      if (gate(e)) return false;
+      err.textContent = e.message;
+      err.hidden = false;
+      paintCheck();
+      return false;
+    } finally {
+      busyFlag.sending = false;
+    }
+  };
+  sendBtn.addEventListener('click', send);
+  // boshqa joyga o'tishdan oldin: yuborilmagan taom bo'lsa — so'raladi
+  const leave = async (go) => {
+    if (!draft.length) return go();
+    const v = await choiceDialog(`Yuborilmagan ${kpDraftCount(tab.id)} ta taom bor`, 'Ular shu stolda saqlanib turadi, lekin oshxonaga hali bormagan.', [['send', '🍳 Yuborish va o‘tish', 'btn-pay'], ['keep', 'Saqlab o‘tish', ''], ['stay', 'Qolish', 'btn-ghost']]);
+    if (v === 'send') {
+      if (await send()) go();
+    } else if (v === 'keep') go();
+  };
+  KP_LEAVE.fn = leave;
 
-  /* — o'ng: tanlangan stol — */
-  const printCtl = tab.rounds.some((o) => o.status === 'qabul') && can('bill.print')
-    ? printButton({ tabId: tab.id }, { label: '🧾 Chek chiqarish', className: 'btn', local: () => window.print() })
-    : el('div', { className: 'k-act-off', textContent: can('bill.print') ? 'Chek — qabul qilingan buyurtma yo‘q' : 'Chek chiqarishga ruxsat yo‘q' });
-  const payCtl = isOpen ? (can('tab.pay') ? closeBtn : el('p', { className: 'notice', textContent: 'To‘lov olishga ruxsatingiz yo‘q.' }))
-    : el('p', { className: 'notice', textContent: `Yopilgan · ${fmtTime(tab.closedAt)}${tab.closedByName ? ` · ${tab.closedByName}` : ''}${tab.payment ? ` · ${tab.payment.label}${tab.payment.change ? `, qaytim ${formatPrice(tab.payment.change)}` : ''}` : ''}${tab.mergedInto ? ' · boshqa hisobga qo‘shilgan' : ''}` });
-  const pay = el('section', { className: 'k-pay' },
-    el('header', { className: 'k-pay-head' },
-      el('div', { className: `k-pay-badge${!isOpen ? ' is-closed' : tab.kind === 'saboy' ? ' is-saboy' : billed ? ' is-billed' : ''}`, textContent: tableNo(tab) }),
-      el('div', { className: 'k-pay-title' },
-        el('h1', { textContent: shortLabel(tab) }),
-        el('p', { className: 'k-pay-meta' },
-          tab.hall ? el('span', { textContent: tab.hall }) : '',
-          el('span', { className: `is-waiter${tab.waiterName ? '' : ' is-none'}`, textContent: tab.waiterName ? `👤 ${tab.waiterName}` : 'ofitsiant biriktirilmagan' }),
-          el('span', { textContent: `🕒 ${fmtTime(tab.openedAt)} dan` }),
-          el('span', { textContent: `${tab.customerName || (tab.kind === 'saboy' ? 'Olib ketish' : 'Mijoz (QR’siz)')}${tab.customerPhone ? ` · ${tab.customerPhone}` : ''}` }),
-          tab.billPrintedAt ? el('span', { textContent: `🧾 chek ${fmtTime(tab.billPrintedAt)}` }) : ''))),
-    pendingRounds.length ? el('div', { className: 'k-pending' },
-      el('p', { textContent: `Tasdiqlanmagan: ${pendingRounds.length} ta · ${formatPrice(tab.pending)} (jamiga kirmagan)` }),
-      ...pendingRounds.map((o) => {
-        const b = el('button', { type: 'button', className: 'btn btn-small btn-accept', textContent: `#${o.number} qabul` });
-        b.addEventListener('click', async () => { if (await acceptQuick(o.id, b)) viewTab(tab.id); });
-        return b;
-      })) : '',
-    el('div', { className: 'k-bill print-area' },
-      el('div', { className: 'print-only' }, el('h2', { textContent: tab.tableLabel }), el('p', { textContent: new Date().toLocaleString('ru-RU') })),
-      tab.rounds.length ? billCard(tab, { onRound: (o) => viewOrder(o.id, () => viewTab(tab.id)) }) : el('p', { className: 'k-empty', textContent: 'Hali buyurtma yo‘q — “+ Buyurtma” bilan qo‘shing.' })),
-    el('footer', { className: 'k-foot' },
-      el('dl', { className: 'k-pay-rows' }, payRows.map(([a, b]) => el('div', {}, el('dt', { textContent: a }), el('dd', { textContent: b })))),
-      el('div', { className: 'k-total' }, el('span', { textContent: 'JAMI' }), el('strong', { textContent: formatPrice(tab.total) })),
-      err,
-      el('div', { className: 'k-actions' }, printCtl, payCtl)));
+  /* — chek (chapda) — */
+  const linesBox = el('ul', { className: 'kp-lines', ariaLabel: 'Chek qatorlari' });
+  const sumsBox = el('div', { className: 'kp-sums' });
+  const keysBox = el('div', { className: 'kp-keys', role: 'toolbar', ariaLabel: 'Tanlangan qator' });
+  const line = ({ q, name, sub = [], sum, time = '', cls = '', on = false, onclick = null, uid = '' }) => {
+    const node = el(onclick ? 'button' : 'div', { type: onclick ? 'button' : undefined, className: `kp-line${cls}${on ? ' is-sel' : ''}`, ariaPressed: onclick ? String(on) : undefined, onclick },
+      el('span', { className: 'kp-line-q', textContent: q }),
+      el('span', { className: 'kp-line-n' }, el('span', { textContent: name }), ...sub.filter(Boolean).map((t) => (t instanceof Node ? t : el('small', { textContent: t })))),
+      el('span', { className: 'kp-line-s' }, el('b', { textContent: money(sum) }), time ? el('small', { textContent: time }) : ''));
+    if (uid) node.dataset.uid = uid;
+    return el('li', {}, node);
+  };
+  const qBox = (i) => (i.unit === 'kg' ? kgText(i.qty).replace(' kg', '') : String(i.qty));
+  function paintCheck() {
+    const rowsOut = [];
+    for (const o of tab.rounds) {
+      if (o.status !== 'qabul') rowsOut.push(el('li', { className: `kp-round is-${o.status}` }, el('button', { type: 'button', className: 'kp-round-head', onclick: () => viewOrder(o.id, () => viewTab(tab.id)) },
+        el('b', { textContent: `#${o.number}` }), el('span', { className: `status-chip ${STATUS_CLASS[o.status] || ''}`, textContent: ROUND_LABEL[o.status] || o.status }), el('span', { className: 'kp-round-sum', textContent: money(o.total) }))));
+      for (const i of o.items) {
+        const on = sel?.kind === 's' && sel.oid === o.id && sel.idx === i.idx;
+        rowsOut.push(line({
+          q: qBox(i), name: i.name, sum: i.sum, time: fmtTime(o.createdAt), on, cls: `${o.takeaway && tab.kind !== 'saboy' ? ' is-takeaway' : ''}${o.status === 'yangi' ? ' is-wait' : ''}`,
+          sub: [i.unit === 'kg' ? 'kg' : '', i.mods?.length ? modsLine(i.mods) : '', i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : '', o.takeaway && tab.kind !== 'saboy' ? '🥡 saboy' : ''],
+          onclick: () => setSel(on ? null : { kind: 's', oid: o.id, idx: i.idx }),
+        }));
+      }
+      for (const v of o.voided || []) rowsOut.push(line({ q: v.unit === 'kg' ? kgText(v.qty).replace(' kg', '') : String(v.qty), name: v.name, sub: [v.reason ? `olib tashlandi: ${v.reason}` : 'olib tashlandi'], sum: v.sum, cls: ' is-void' }));
+      for (const m of o.moved || []) rowsOut.push(line({ q: m.unit === 'kg' ? kgText(m.qty).replace(' kg', '') : String(m.qty), name: m.name, sub: [`→ ${m.splitNo ? `${m.splitNo}-chek` : 'boshqa chek'}`], sum: m.sum, cls: ' is-void' }));
+    }
+    if (draft.length) {
+      rowsOut.push(el('li', { className: 'kp-cut', ariaHidden: 'true' }));
+      for (const l of draft) {
+        const on = sel?.kind === 'd' && sel.uid === l.uid;
+        rowsOut.push(line({
+          q: l.kg ? kgText(l.qty).replace(' kg', '') : String(l.qty), name: l.name, sum: kpLineSum(l), on, cls: ' is-draft', uid: l.uid, time: 'yangi',
+          sub: [l.kg ? 'kg' : '', l.modNames, l.amount ? `${formatPrice(l.amount)}lik` : '', l.note ? el('small', { className: 'line-note', textContent: `💬 ${l.note}` }) : '', takeawayDraft ? '🥡 saboy' : ''],
+          onclick: () => setSel(on ? null : { kind: 'd', uid: l.uid }),
+        }));
+      }
+    }
+    if (!rowsOut.length) rowsOut.push(el('li', { className: 'kp-empty', textContent: canAdd ? 'Chek bo‘sh — o‘ngdan taom tanlang.' : 'Hali buyurtma yo‘q.' }));
+    linesBox.replaceChildren(...rowsOut);
+    linesBox.querySelector('.is-sel')?.scrollIntoView({ block: 'nearest' });
 
-  app.replaceChildren(el('div', { className: 'k-screen' }, toolbar, el('div', { className: 'k-split' }, list, pay)));
-  if (rows.scrollWidth > rows.clientWidth) rows.scrollLeft = listScroll;
-  else rows.scrollTop = listScroll;
-  const on = rows.querySelector('.is-on');
-  if (on) {
-    const r = on.getBoundingClientRect();
-    const box = rows.getBoundingClientRect();
-    if (r.top < box.top || r.bottom > box.bottom || r.left < box.left || r.right > box.right) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    const row = (k, v, cls = '') => el('div', { className: cls }, el('dt', { textContent: k }), el('dd', { textContent: v }));
+    sumsBox.replaceChildren(
+      el('div', { className: 'kp-sums-btns' },
+        el('button', { type: 'button', className: 'kp-mini', textContent: 'Chegirma', disabled: !isOpen || tab.isNew || !can('tab.discount'), onclick: () => actions('discount') }),
+        el('button', { type: 'button', className: 'kp-mini', textContent: 'Xizmat', disabled: !isOpen || tab.isNew || tab.kind === 'saboy' || !can('tab.service'), onclick: () => actions('service') })),
+      el('dl', { className: 'kp-sums-vals' },
+        row('Summa', money(tab.subtotal)),
+        tab.kind === 'saboy' ? '' : row(`Xizmat (${pctText(tab.servicePct || 0)})`, money(tab.service || 0)),
+        row('Chegirma', tab.discountAmt ? `−${money(tab.discountAmt)}` : '0', tab.discountAmt ? 'is-disc' : ''),
+        draft.length ? row('Yangi (yuborilmagan)', `+${money(draftTotal())}`, 'is-draft') : '',
+        row('Jami', money(tab.total), 'kp-total')));
+
+    // tanlangan qator uchun: 123 ✎ × + −
+    const d = selDraft();
+    const sn = selSent();
+    const editable = sn && sn.o.status === 'qabul' && !sn.o.payment;
+    const key = (txt, label, onclick, disabled, cls = '') => el('button', { type: 'button', className: `kp-key-btn${cls ? ` ${cls}` : ''}`, textContent: txt, title: label, ariaLabel: label, disabled: !isOpen || disabled, onclick });
+    const sentItem = sn ? menuP.itemById(sn.i.id) : null;
+    keysBox.replaceChildren(
+      key('123', d?.kg || sn?.i.unit === 'kg' ? 'Og‘irligini yozish' : 'Sonini yozish', async () => {
+        if (d) {
+          if (d.kg) {
+            const v = await kgDialog(d.name, d.qty, d.price, d.amount || 0);
+            if (!v) return;
+            d.qty = v.qty;
+            d.amount = v.amount || 0;
+          } else {
+            const n = await countDialog({ title: d.name, value: d.qty });
+            if (!n) return;
+            d.qty = n;
+          }
+          return paintCheck();
+        }
+        if (sn) {
+          const r = await qtyEditDialog(sn.o, sn.i);
+          if (!r) return;
+          poll();
+          viewTab(tab.id);
+        }
+      }, !(d || (editable && can('order.edit'))), 'is-num'),
+      key('✎', 'Oshxonaga izoh (shu taomga)', async () => {
+        if (!d) return;
+        const v = await noteDialog({ title: `${d.name} — oshxonaga izoh`, value: d.note || '' });
+        if (v === null) return;
+        d.note = v;
+        paintCheck();
+      }, !d),
+      key('×', 'Olib tashlash', () => {
+        if (d) {
+          draft.splice(draft.indexOf(d), 1);
+          return setSel(null);
+        }
+        if (sn) voidItem(sn.o, sn.i, null, { after: () => viewTab(tab.id) });
+      }, !(d || (editable && can('order.void'))), 'is-del'),
+      key('+', 'Ko‘paytirish', () => {
+        if (d) {
+          d.qty = Math.min(50, Math.round((d.qty + (d.kg ? d.step : 1)) * 1000) / 1000);
+          d.amount = 0;
+          return paintCheck();
+        }
+        if (sentItem) pick(sentItem);
+      }, !(d || (sentItem && canAdd))),
+      key('−', 'Kamaytirish', () => {
+        if (d) {
+          d.amount = 0;
+          d.qty = Math.round((d.qty - (d.kg ? d.step : 1)) * 1000) / 1000;
+          if (d.qty < (d.kg ? Math.max(d.min, d.step) : 1)) draft.splice(draft.indexOf(d), 1);
+          return paintCheck();
+        }
+        if (sn) voidItem(sn.o, sn.i, null, { after: () => viewTab(tab.id) });
+      }, !(d || (editable && can('order.void')))));
+
+    sendBtn.disabled = !draft.length;
+    sendBtn.replaceChildren(el('b', { textContent: '🔥', ariaHidden: 'true' }), el('span', { textContent: draft.length ? `Yuborish · ${kpDraftCount(tab.id)}` : 'Yuborish' }));
+    sabBtn.classList.toggle('is-on', takeawayDraft);
+    sabBtn.ariaPressed = String(takeawayDraft);
+    noteBtn.classList.toggle('is-on', Boolean(commentDraft));
   }
+
+  /* — menyu: taomlar va kategoriyalar — */
+  const pick = async (item) => {
+    if (!canAdd) return;
+    const ln = await lineFor(item);
+    if (!ln) return;
+    ln.uid = ++kpUid;
+    const l = addLine(draft, ln);
+    if (!l.uid) l.uid = ++kpUid;
+    setSel({ kind: 'd', uid: l.uid });
+    const node = linesBox.querySelector(`[data-uid="${l.uid}"]`);
+    if (node) {
+      node.scrollIntoView({ block: 'nearest' });
+      node.classList.remove('pos-line-flash');
+      void node.offsetWidth;
+      node.classList.add('pos-line-flash');
+    }
+    navigator.vibrate?.(10);
+  };
+  const menuP = menuPanel({ onPick: pick });
+  menuP.ready.then(() => paintCheck());
+
+  /* — chek sarlavhasi: ofitsiant, vaqt, mehmonlar, ↗ saboy, ⋮ amallar — */
+  const sabBtn = el('button', { type: 'button', className: 'kp-ico', title: 'O‘zim bilan (saboy) — yangi taomlar olib ketiladi', ariaLabel: 'O‘zim bilan', textContent: '↗', hidden: tab.kind === 'saboy' || !canAdd,
+    onclick: () => { takeawayDraft = !takeawayDraft; KP_SABOY.set(tab.id, takeawayDraft); paintCheck(); } });
+  const noteBtn = el('button', { type: 'button', className: 'kp-bar-btn', title: 'Butun buyurtmaga izoh (oshxonaga)' }, el('b', { textContent: '👨‍🍳', ariaHidden: 'true' }), el('span', { textContent: 'Oshxonaga izoh' }));
+  noteBtn.addEventListener('click', async () => {
+    if (!draft.length && !tab.isNew) return actions('kitchen-note');
+    const v = await noteDialog({ title: 'Butun buyurtmaga izoh', value: commentDraft, quick: ORDER_NOTES, max: 300 });
+    if (v === null) return;
+    commentDraft = v;
+    KP_NOTE.set(tab.id, v);
+    paintCheck();
+  });
+  const checkHead = el('div', { className: 'kp-check-head' },
+    el('span', { className: `kp-waiter${tab.waiterName ? '' : ' is-none'}`, textContent: tab.waiterName || (tab.isNew ? (profile?.name || '') : 'ofitsiant yo‘q') }),
+    el('span', { className: 'kp-time', textContent: fmtTime(tab.openedAt) }),
+    el('span', { className: 'kp-guests', title: 'Mehmonlar soni' }, '👤 ', String(tab.guests || 1)),
+    tab.billPrintedAt ? el('span', { className: 'kp-billed', textContent: `🧾 ${fmtTime(tab.billPrintedAt)}` }) : '',
+    el('span', { className: 'kp-gap' }),
+    sabBtn,
+    el('button', { type: 'button', className: 'kp-ico is-more', title: 'Amallar', ariaLabel: 'Amallar', textContent: '⋮', disabled: tab.isNew, onclick: () => actions() }));
+
+  /* — buyurtma sarlavhasi va qidiruv: tepadagi qatorda (Menyu va Chiqish yonida), Mison kabi — */
+  const headTitle = () => screenHead('order', {
+    title: tab.isNew ? (tab.kind === 'saboy' ? 'Yangi saboy buyurtma' : 'Yangi buyurtma') : `Buyurtma № ${tab.number || '—'}`,
+    sub: `${tab.hall ? `${tab.hall.toUpperCase()} / ` : ''}${shortLabel(tab)}${tab.kind === 'saboy' ? ' · olib ketish' : ''}${!isOpen ? ` · ${tab.cancelled ? 'o‘chirilgan' : 'yopilgan'}` : ''}`,
+    more: [isOpen && tab.reopens?.length ? el('p', { className: 'k-reopened', textContent: tab.reopens.map((r) => `↩ ${fmtTime(r.at)} qayta ochildi · ${r.byName} · ${r.reason}${r.payment ? ` · bekor qilingan to‘lov ${formatPrice(r.payment.amount)} (${r.payment.label})` : ''}`).join(' | ') }) : '',
+      tab.note ? el('p', { className: 'kp-note', textContent: `🧾 ${tab.note}` }) : ''],
+    extra: isOpen ? menuP.search : null,
+  });
+
+  /* — pastki panel — */
+  const printBox = tab.rounds.some((o) => o.status === 'qabul') && can('bill.print')
+    ? printCtl({ tabId: tab.id }, 'kp-bar-btn is-print')
+    : el('button', { type: 'button', className: 'kp-bar-btn is-print', disabled: true }, el('b', { textContent: '🖨', ariaHidden: 'true' }), el('span', { textContent: 'Chop etish' }));
+  const closedNote = tab.cancelled
+    ? `🗑 O‘chirilgan · ${fmtTime(tab.cancelled.at)}${tab.cancelled.byName ? ` · ${tab.cancelled.byName}` : ''} · ${tab.cancelled.reason}`
+    : `Yopilgan · ${fmtTime(tab.closedAt)}${tab.closedByName ? ` · ${tab.closedByName}` : ''}${tab.payment ? ` · ${tab.payment.label}${tab.payment.change ? `, qaytim ${formatPrice(tab.payment.change)}` : ''}` : ''}${tab.mergedInto ? ' · boshqa hisobga qo‘shilgan' : ''}`;
+  closeBtn.className = 'kp-bar-btn is-pay';
+  closeBtn.replaceChildren(el('b', { textContent: '💵', ariaHidden: 'true' }), el('span', { textContent: `To‘lash · ${money(tab.total)}` }));
+  if (tab.isNew) closeBtn.disabled = true;
+  closeBtn.addEventListener('click', async (e) => {
+    if (!draft.length) return;
+    e.stopImmediatePropagation();
+    const v = await choiceDialog('Yuborilmagan taomlar bor', 'To‘lovdan oldin ular oshxonaga yuborilsinmi (chekka qo‘shiladi)?', [['send', '🔥 Yuborish', 'btn-pay'], ['stay', 'Qaytish', 'btn-ghost']]);
+    if (v === 'send') await send();
+  }, { capture: true });
+  const barBtn = (icon, label, onclick, { disabled = false, cls = '' } = {}) => el('button', { type: 'button', className: `kp-bar-btn${cls ? ` ${cls}` : ''}`, disabled, onclick, title: label },
+    el('b', { textContent: icon, ariaHidden: 'true' }), el('span', { textContent: label }));
+  const bar = el('footer', { className: 'kp-bar' },
+    barBtn('‹', 'Orqaga', () => leave(() => { location.hash = 'cheklar'; }), { cls: 'is-back' }),
+    isOpen ? noteBtn : '',
+    isOpen ? barBtn('🙍', 'Mijoz', () => actions('customer'), { disabled: tab.isNew || !can('order.create'), cls: 'is-customer' }) : '',
+    isOpen ? barBtn('🧾', 'Chekka izoh', () => actions('note'), { disabled: tab.isNew || !can('bill.print') }) : '',
+    barBtn('+', 'Yangi buyurtma', () => leave(() => newOrderPicker()), { disabled: !can('order.create'), cls: 'is-new' }),
+    el('span', { className: 'kp-bar-gap' }),
+    err,
+    printBox,
+    isOpen ? (can('tab.pay') ? closeBtn : el('span', { className: 'kp-bar-note', textContent: 'To‘lovga ruxsat yo‘q' }))
+      : tab.status === 'closed' && can('tab.reopen') ? barBtn('↩', tab.cancelled ? 'Chekni tiklash' : 'Qayta ochish', () => reopenTabDialog(tab), { cls: 'is-pay is-reopen' }) : '',
+    isOpen && canAdd ? sendBtn : '');
+
+  const pendingBox = pendingRounds.length ? el('div', { className: 'k-pending' },
+    el('p', { textContent: `Tasdiqlanmagan: ${pendingRounds.length} ta · ${formatPrice(tab.pending)}` }),
+    ...pendingRounds.map((o) => {
+      const btn = el('button', { type: 'button', className: 'btn btn-small btn-accept', textContent: `#${o.number} qabul` });
+      btn.addEventListener('click', async () => { if (await acceptQuick(o.id, btn)) viewTab(tab.id); });
+      return btn;
+    })) : '';
+  const check = el('section', { className: 'kp-check print-area' },
+    el('div', { className: 'print-only' }, el('h2', { textContent: tab.tableLabel }), el('p', { textContent: new Date().toLocaleString('ru-RU') })),
+    checkHead, pendingBox, linesBox, sumsBox, isOpen ? keysBox : '');
+  const right = isOpen ? [menuP.items, menuP.cats]
+    : [el('section', { className: 'kp-closed' }, el('div', { className: `notice${tab.cancelled ? ' is-bad' : ' is-ok'}`, textContent: closedNote }),
+      tab.reopens?.length ? el('p', { className: 'muted small', textContent: tab.reopens.map((r) => `↩ ${fmtTime(r.at)} qayta ochildi · ${r.byName} · ${r.reason}`).join('\n') }) : '',
+      el('p', { className: 'muted', textContent: 'Bu hisob yopilgan — menyudan taom qo‘shib bo‘lmaydi.' }))];
+  paintCheck();
+  const screen = el('div', { className: `kp${isOpen ? '' : ' is-closed'}` }, el('div', { className: 'kp-body' }, check, ...right), bar);
+  app.replaceChildren(screen);
+  headTitle();
+  linesBox.scrollTop = KP_SCROLL.get(tab.id) ?? linesBox.scrollHeight;
+  linesBox.addEventListener('scroll', () => KP_SCROLL.set(tab.id, linesBox.scrollTop), { passive: true });
   // boshqa kassa yoki ofitsiant o'zgartirsa — ochiq oyna yo'q bo'lsa darhol yangilanadi
   viewReload = () => {
-    if (pay.isConnected && !document.querySelector('dialog[open]')) viewTab(tab.id);
+    if (screen.isConnected && !document.querySelector('dialog[open]')) viewTab(tab.id);
   };
+}
+
+// ⋮ amallar ichida kassaga xos qatorlar (ofitsiantda yo'q)
+function kassaExtra(tab) {
+  const isOpen = tab.status === 'open';
+  const hasItems = tab.rounds.some((o) => o.status === 'qabul' && o.items.length);
+  return [
+    { key: 'void', icon: '−', label: 'Taomni olib tashlash', perm: ['order.void'], value: '', off: hasItems ? '' : 'Qabul qilingan taom yo‘q', run: () => voidPicker(tab) },
+    { key: 'cancel', icon: '🗑', label: 'Chekni o‘chirish', perm: ['tab.cancel'], value: '', run: () => cancelTabDialog(tab) },
+    ...(!isOpen && tab.status === 'closed' ? [{ key: 'reopen', icon: '↩', label: tab.cancelled ? 'Chekni tiklash' : 'Qayta ochish', perm: ['tab.reopen'], value: '', always: true, run: () => reopenTabDialog(tab) }] : []),
+  ];
+}
+
+// Yangi buyurtma: bo'sh stolni tanlash (yoki saboy) → buyurtma oynasi
+async function newOrderPicker() {
+  if (!can('order.create')) return alert('Buyurtma kiritishga ruxsatingiz yo‘q.');
+  let data;
+  try {
+    data = await api(withP('/api/staff/tables'));
+  } catch (e) {
+    return gate(e) || alert(e.message);
+  }
+  let dlg = null;
+  const go = (h) => {
+    dlg?.close();
+    location.hash = h;
+  };
+  const halls = (data.halls || []).map((h) => el('section', { className: 'kn-hall' },
+    el('h3', { textContent: h.name }),
+    el('div', { className: 'kn-grid' }, h.tables.map((t) => el('button', {
+      type: 'button', className: `kn-table${t.tab ? ' is-busy' : ''}`, title: t.tab ? `${t.name} — band (${formatPrice(t.tab.total || 0)})` : t.name,
+      onclick: () => go(t.tab ? `hisob=${t.tab.id}` : `yangi=${t.id}`),
+    }, el('b', { textContent: t.name }), el('small', { textContent: t.tab ? formatPrice(t.tab.total || 0) : 'bo‘sh' }))))));
+  dlg = toolDialog('Yangi buyurtma — stolni tanlang', el('div', { className: 'kn-pick' },
+    el('button', { type: 'button', className: 'btn btn-wide kn-saboy', textContent: '↗ O‘zim bilan (saboy)', onclick: () => go('yangi=saboy') }),
+    ...(halls.length ? halls : [el('p', { className: 'muted', textContent: 'Stollar kiritilmagan.' })])));
+  dlg.classList.add('kn-dlg');
+}
+
+// Bir nechta tanlovli savol (yuborilmagan taomlar va h.k.)
+function choiceDialog(title, text, opts) {
+  return new Promise((resolve) => {
+    const dlg = el('dialog', { className: 'pay-dialog kp-choice' });
+    let result = null;
+    dlg.append(el('h2', { textContent: title }), el('p', { textContent: text }),
+      el('div', { className: 'kp-choice-row' }, opts.map(([v, label, cls]) => el('button', { type: 'button', className: `btn ${cls}`, textContent: label, onclick: () => { result = v; dlg.close(); } }))));
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      resolve(result);
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+  });
 }
 
 /* ───────── Davr tanlash (hisobot va ish haqi) ───────── */
@@ -612,17 +1112,20 @@ async function viewWages() {
     box.replaceChildren(
       r.unset ? el('p', { className: 'notice', textContent: `${r.unset} ta xodimga stavka belgilanmagan${can('wages.manage') ? ' — “✎ Stavkalar”dan kiriting.' : ' — admin yoki menejer kiritadi.'}` }) : '',
       el('div', { className: 'om-table-wrap' }, el('table', { className: 'om-table k-wage-table' },
-        el('thead', {}, el('tr', {}, ...['Xodim', 'Kun', 'Ish', 'Savdo', 'Xizmat haqi', 'Stavka', 'Hisoblangan'].map((h, i) => el('th', { className: i >= 3 && i !== 5 ? 'num' : '', textContent: h })))),
-        el('tbody', {}, r.rows.map((x) => el('tr', { className: x.earned ? '' : 'is-zero' },
-          el('td', {}, el('b', { textContent: x.name }), el('small', { textContent: x.roleLabel || '' })),
+        el('thead', {}, el('tr', {}, ...['Xodim', 'Kun', 'Ish', 'Savdo', 'Xizmat haqi', 'Stavka', 'Hisoblangan', 'Olgan', 'Qo‘lga'].map((h, i) => el('th', { className: i >= 3 && i !== 5 ? 'num' : '', textContent: h })))),
+        el('tbody', {}, r.rows.map((x) => el('tr', { className: x.earned || x.taken ? '' : 'is-zero' },
+          el('td', {}, el('b', { textContent: x.name }), el('small', { textContent: x.roleLabel || x.position || '' })),
           el('td', { className: 'num', textContent: x.days }),
           el('td', { textContent: work(x) }),
           el('td', { className: 'num', textContent: money(x.sales) }),
           el('td', { className: 'num', textContent: money(x.service) }),
           el('td', {}, el('span', { textContent: rateText(x.rate) }), x.ownRate ? el('small', { textContent: 'alohida' }) : ''),
-          el('td', { className: 'num k-earned', textContent: money(x.earned) })))),
-        el('tfoot', {}, el('tr', {}, el('td', { colSpan: 6, textContent: `Jami · ${r.range.from === r.range.to ? r.range.from : `${r.range.from} — ${r.range.to}`}` }), el('td', { className: 'num k-earned', textContent: formatPrice(r.total) })))) ),
-      el('p', { className: 'muted small', textContent: 'Ishlagan kun — xodim buyurtma yozgan/qabul qilgan, stolga xizmat qilgan, chek yopgan yoki yetkazgan kun. Xizmat haqi — o‘sha xodim stollaridagi “obslujivanie”.' }));
+          el('td', { className: 'num k-earned', textContent: money(x.earned) }),
+          el('td', { className: 'num', textContent: x.taken ? `−${money(x.taken)}` : '—' }),
+          el('td', { className: `num k-earned${x.toPay < 0 ? ' is-bad' : ''}`, textContent: money(x.toPay) })))),
+        el('tfoot', {}, el('tr', {}, el('td', { colSpan: 6, textContent: `Jami · ${r.range.from === r.range.to ? r.range.from : `${r.range.from} — ${r.range.to}`}` }), el('td', { className: 'num k-earned', textContent: formatPrice(r.total) }),
+          el('td', { className: 'num', textContent: r.taken ? `−${money(r.taken)}` : '—' }), el('td', { className: 'num k-earned', textContent: formatPrice(r.toPay) })))) ),
+      el('p', { className: 'muted small', textContent: 'Ishlagan kun — xodim buyurtma yozgan/qabul qilgan, stolga xizmat qilgan, chek yopgan yoki yetkazgan kun. Xizmat haqi — o‘sha xodim stollaridagi “obslujivanie”. Olgan — “Ishchilar xarajati”da yozilgani (ovqat, sigaret, avans); Qo‘lga = hisoblangan − olgan.' }));
   }
   await load();
 }
@@ -635,7 +1138,7 @@ async function ratesDialog(rows, onSaved) {
   } catch (e) {
     return alert(e.message);
   }
-  const ROLES = [['waiter', 'Ofitsiant'], ['cashier', 'Kassir'], ['courier', 'Kuryer'], ['storekeeper', 'Omborchi']];
+  const ROLES = [['waiter', 'Ofitsiant'], ['cashier', 'Kassir'], ['courier', 'Kuryer'], ['storekeeper', 'Omborchi'], ['cook', 'Oshpaz']];
   const rateRow = (r, { courier = false } = {}) => {
     const daily = el('input', { type: 'text', inputMode: 'numeric', value: r.daily || '', placeholder: '0', ariaLabel: 'Kunlik, so‘m' });
     const pct = el('input', { type: 'text', inputMode: 'decimal', value: r.pct || '', placeholder: '0', ariaLabel: 'Foiz' });
@@ -697,13 +1200,215 @@ function viewSettings() {
     can('tab.history') ? tile('📜', 'Yopilgan cheklar', 'Bugungi va oldingi kunlardagi to‘langan hisoblar', '#tarix') : '',
     can('reports.view') ? tile('📊', 'Savdo hisoboti', 'Bugun, kecha, hafta, oy: to‘lov turlari, ofitsiantlar, eng ko‘p sotilgan taomlar, soatlar', '#hisobot') : '',
     can('debt.collect') ? tile('📒', 'Qarzlar', 'Kim qancha qarz: ro‘yxat, qidiruv va qarz to‘lovini olish', '#qarzlar') : '',
+    can('staff.expense') ? tile('👷', 'Ishchilar xarajati', 'Oshpaz, shashlikchi, ofitsiant… kim nima oldi (ovqat, sigaret, avans) — ish haqidan ushlanadi', '#xarajat') : '',
     can('wages.view') ? tile('💰', 'Xodimlar ish haqi', 'Ishlagan kunlar, xizmat foizi ulushi, kuryer yetkazishlari — kim qancha oladi', '#ishhaqi') : '',
     can('delivery.manage') ? tile('🛵', 'Yetkazib berish', 'Yetkazish buyurtmalari: to‘lov, kuryer, holat', '#yetkazish') : '',
     tile('🔁', 'Boshqa xodim kirishi', 'Smenani topshirish: hozirgi xodim chiqadi, keyingisi PIN bilan kiradi', '', logout),
   ].filter(Boolean);
   app.replaceChildren(el('div', { className: 'k-set' },
-    el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Kassa sozlamalari' }), backTo('stollar')),
+    el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Kassa sozlamalari' }), backTo('cheklar')),
     el('div', { className: 'k-set-grid' }, ...tiles)));
+}
+
+// 👷 Ishchilar xarajati: har bir ishchining "oynasi" — nima olgani (menyudan yoki naqd avans) yoziladi, oy bo'yicha jami.
+// Ro'yxatda hamma: kassaga kiradigan xodimlar + oshpaz, shashlikchi kabi ishchilar (shu yerda qo'shiladi).
+let workerMonth = '';
+const monthOf = (shift = 0) => {
+  const d = new Date();
+  d.setDate(1);
+  d.setMonth(d.getMonth() + shift);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+};
+const MONTHS = ['yanvar', 'fevral', 'mart', 'aprel', 'may', 'iyun', 'iyul', 'avgust', 'sentabr', 'oktabr', 'noyabr', 'dekabr'];
+const monthLabel = (m) => `${MONTHS[Number(m.slice(5)) - 1]} ${m.slice(0, 4)}`;
+const monthChips = (onPick) => el('div', { className: 'chips range-chips' }, ...[[monthOf(0), 'Bu oy'], [monthOf(-1), 'O‘tgan oy']].map(([m, label]) =>
+  el('button', { type: 'button', className: (workerMonth || monthOf(0)) === m ? 'is-on' : '', ariaPressed: String((workerMonth || monthOf(0)) === m), textContent: label, onclick: () => { workerMonth = m; onPick(); } })));
+
+function viewWorkers() {
+  const seq = renderSeq;
+  const head = el('div', { className: 'staff-stats' });
+  const grid = el('div', { className: 'worker-grid' }, el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
+  const chips = el('div');
+  const add = el('button', { type: 'button', className: 'btn btn-ghost', textContent: '+ Ishchi qo‘shish', onclick: () => workerDialog(load) });
+  async function load() {
+    chips.replaceChildren(monthChips(load));
+    let r;
+    try {
+      r = await api(`/api/kassa/workers?month=${workerMonth || monthOf(0)}`);
+    } catch (e) {
+      if (gate(e)) return;
+      return grid.replaceChildren(el('p', { className: 'form-error', textContent: e.message }));
+    }
+    if (seq !== renderSeq) return;
+    head.replaceChildren(
+      el('div', { className: 'staff-stat is-wait' }, el('strong', { textContent: money(r.total) }), el('span', { textContent: `${monthLabel(r.month)} — jami olingan, so‘m` })),
+      el('div', { className: 'staff-stat' }, el('strong', { textContent: r.items.length }), el('span', { textContent: 'ishchi' })));
+    grid.replaceChildren(...r.items.map((w) => el('a', { className: `worker-card${w.total ? '' : ' is-zero'}`, href: `#xarajat=${encodeURIComponent(w.id)}` },
+      el('strong', { className: 'worker-name', textContent: w.name }),
+      el('span', { className: 'worker-pos', textContent: w.position }),
+      el('b', { className: 'worker-sum', textContent: w.total ? formatPrice(w.total) : '—' }),
+      el('span', { className: 'muted small', textContent: w.count ? `${w.count} ta yozuv` : 'hali yo‘q' }))));
+  }
+  app.replaceChildren(el('div', { className: 'k-set worker-view' },
+    el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Ishchilar xarajati' }), el('div', { className: 'row' }, add, backTo('sozlamalar'))),
+    el('p', { className: 'muted', textContent: 'Ishchini tanlang va u nima olganini yozing: ovqat, ichimlik, sigaret (menyudan, narxi o‘zi qo‘yiladi) yoki naqd avans. Oy oxirida ish haqidan ushlanadi.' }),
+    chips, head, grid));
+  load();
+}
+
+function workerDialog(onDone) {
+  const POS = ['Oshpaz', 'Shashlikchi', 'Somsapaz', 'Nonvoy', 'Salatchi', 'Idish yuvuvchi', 'Farrosh', 'Qorovul', 'Administrator', 'Boshqa'];
+  const dlg = el('dialog', { className: 'pay-dialog worker-dialog' });
+  const name = el('input', { id: 'worker-name', placeholder: 'Ism, familiya', maxLength: 60, autocomplete: 'off' });
+  const pos = el('select', { id: 'worker-pos' }, ...POS.map((p) => el('option', { value: p, textContent: p })));
+  const err = el('p', { className: 'form-error', hidden: true });
+  const ok = el('button', { type: 'button', className: 'btn btn-pay btn-wide', textContent: '✓ Qo‘shish' });
+  ok.addEventListener('click', async () => {
+    ok.disabled = true;
+    try {
+      await api('/api/kassa/workers', { method: 'POST', body: JSON.stringify({ name: name.value, position: pos.value }) });
+      dlg.close();
+      onDone();
+    } catch (e) {
+      ok.disabled = false;
+      if (gate(e)) return dlg.close();
+      err.textContent = e.message;
+      err.hidden = false;
+    }
+  });
+  dlg.append(el('h2', { textContent: 'Yangi ishchi' }),
+    el('p', { className: 'muted small', textContent: 'Kassaga kirmaydigan ishchilar: oshpaz, shashlikchi, idish yuvuvchi… Kassaga kiradigan xodimlar ro‘yxatda o‘zi bor.' }),
+    el('label', { className: 'pay-row' }, el('span', { textContent: 'Ismi' }), name),
+    el('label', { className: 'pay-row' }, el('span', { textContent: 'Lavozimi' }), pos), err, ok,
+    el('button', { type: 'button', className: 'btn btn-ghost btn-wide', textContent: 'Bekor qilish', onclick: () => dlg.close() }));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
+  setTimeout(() => name.focus(), 50);
+}
+
+function viewWorker(id) {
+  const seq = renderSeq;
+  const box = el('div', { className: 'worker-hist' }, el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
+  const head = el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Ishchi' }), backTo('xarajat'));
+  const chips = el('div');
+  const stats = el('div', { className: 'staff-stats' });
+  let worker = null;
+  const addBtn = el('button', { type: 'button', className: 'btn btn-pay', id: 'worker-add', textContent: '+ Nima oldi — yozish', onclick: async () => {
+    if (worker && (await expenseDialog(worker))) load();
+  } });
+  async function load() {
+    chips.replaceChildren(monthChips(load));
+    let r;
+    try {
+      r = await api(`/api/kassa/workers/${encodeURIComponent(id)}/expenses?month=${workerMonth || monthOf(0)}`);
+    } catch (e) {
+      if (gate(e)) return;
+      return box.replaceChildren(el('p', { className: 'form-error', textContent: e.message }));
+    }
+    if (seq !== renderSeq) return;
+    worker = r.worker;
+    head.replaceChildren(el('h1', {}, r.worker.name, el('small', { className: 'worker-pos', textContent: ` · ${r.worker.position}` })), backTo('xarajat'));
+    stats.replaceChildren(el('div', { className: 'staff-stat is-wait' }, el('strong', { textContent: money(r.total) }), el('span', { textContent: `${monthLabel(r.month)} — olgan, so‘m (ish haqidan ushlanadi)` })),
+      el('div', { className: 'staff-stat' }, el('strong', { textContent: r.items.length }), el('span', { textContent: 'yozuv' })));
+    const todayStr = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Tashkent' });
+    box.replaceChildren(...(r.items.length ? r.items.map((x) => el('article', { className: 'worker-row' },
+      el('div', { className: 'worker-row-main' },
+        el('strong', { textContent: [...x.lines.map((l) => `${String(l.qty).replace('.', ',')} × ${l.name}`), x.cash ? `Naqd avans ${formatPrice(x.cash)}` : ''].filter(Boolean).join(', ') }),
+        el('span', { className: 'muted small', textContent: [fmtTime(x.at), x.note, x.byName ? `yozdi: ${x.byName}` : ''].filter(Boolean).join(' · ') })),
+      el('b', { className: 'worker-row-sum', textContent: formatPrice(x.total) }),
+      x.day === todayStr ? el('button', { type: 'button', className: 'line-void', ariaLabel: 'O‘chirish', title: 'Xato yozilgan bo‘lsa — o‘chirish', textContent: '×', onclick: async () => {
+        if (!confirm('Bu yozuv o‘chirilsinmi?')) return;
+        try {
+          await api(`/api/kassa/expenses/${x.id}`, { method: 'DELETE' });
+          load();
+        } catch (e) {
+          if (!gate(e)) alert(e.message);
+        }
+      } }) : ''))
+      : [el('p', { className: 'k-empty', textContent: 'Bu oyda hali hech narsa olmagan.' })]));
+  }
+  app.replaceChildren(el('div', { className: 'k-set worker-view' }, head, el('div', { className: 'row wrap' }, addBtn), chips, stats, box));
+  load();
+}
+
+// Nima oldi: menyudan (qidiruv, soni) va/yoki naqd avans + izoh
+async function expenseDialog(w) {
+  let menu;
+  try {
+    menu = await api('/api/staff/menu');
+  } catch (e) {
+    if (!gate(e)) alert(e.message);
+    return null;
+  }
+  // "hamma taom 1 kg" rejimidagi taomlar ham (ular asli dona) — ishchi olgani soni bilan yoziladi
+  const items = (menu.items || []).filter((i) => (!i.byWeight || i.byWeight.all) && !i.options?.length);
+  return new Promise((resolve) => {
+    const picked = new Map(); // id → qty
+    const dlg = el('dialog', { className: 'pay-dialog expense-dialog' });
+    const q = el('input', { type: 'search', id: 'exp-search', className: 'search-input', placeholder: 'Taom, ichimlik, sigaret…', autocomplete: 'off' });
+    const list = el('div', { className: 'exp-list' });
+    const chosen = el('div', { className: 'exp-chosen' });
+    const cash = el('input', { type: 'text', id: 'exp-cash', inputMode: 'numeric', placeholder: '0', autocomplete: 'off' });
+    const note = el('input', { type: 'text', id: 'exp-note', placeholder: 'Izoh: avans, tushlik…', maxLength: 200, autocomplete: 'off' });
+    const total = el('strong', { className: 'exp-total' });
+    const err = el('p', { className: 'form-error', hidden: true });
+    const num = (x) => Math.round(Number(String(x.value).replace(/\s/g, '')) || 0);
+    const byId = new Map(items.map((i) => [String(i.id), i]));
+    const paintChosen = () => {
+      chosen.replaceChildren(...[...picked].map(([id, n]) => {
+        const it = byId.get(id);
+        return el('div', { className: 'exp-line' }, el('span', { textContent: it.name }),
+          el('div', { className: 'exp-qty' },
+            el('button', { type: 'button', ariaLabel: 'Kamaytirish', textContent: '−', onclick: () => { if (n <= 1) picked.delete(id); else picked.set(id, n - 1); paintChosen(); } }),
+            el('b', { textContent: n }),
+            el('button', { type: 'button', ariaLabel: 'Ko‘paytirish', textContent: '+', onclick: () => { picked.set(id, n + 1); paintChosen(); } })),
+          el('span', { className: 'num', textContent: formatPrice((it.price || 0) * n) }));
+      }));
+      const t = [...picked].reduce((s, [id, n]) => s + (byId.get(id).price || 0) * n, 0) + num(cash);
+      total.textContent = formatPrice(t);
+    };
+    const paintList = () => {
+      const s = q.value.trim().toLowerCase();
+      const found = (s ? items.filter((i) => i.name.toLowerCase().includes(s) || (i.category || '').toLowerCase().includes(s)) : items).slice(0, 40);
+      list.replaceChildren(...found.map((i) => el('button', { type: 'button', className: 'exp-item', onclick: () => { picked.set(String(i.id), (picked.get(String(i.id)) || 0) + 1); paintChosen(); } },
+        el('span', { textContent: i.name }), el('small', { textContent: formatPrice(i.price || 0) }))));
+    };
+    q.addEventListener('input', paintList);
+    cash.addEventListener('input', paintChosen);
+    paintList();
+    paintChosen();
+    const done = (v) => {
+      resolve(v);
+      dlg.close();
+    };
+    const ok = el('button', { type: 'button', className: 'btn btn-pay btn-wide', id: 'exp-save', textContent: '✓ Yozish' });
+    ok.addEventListener('click', async () => {
+      ok.disabled = true;
+      err.hidden = true;
+      try {
+        const r = await api('/api/kassa/expenses', { method: 'POST', body: JSON.stringify({ workerId: w.id, lines: [...picked].map(([id, qty]) => ({ id, qty })), cash: num(cash), note: note.value }) });
+        toastDone(`${w.name}: ${formatPrice(r.item.total)} yozildi`);
+        done(r.item);
+      } catch (e) {
+        ok.disabled = false;
+        if (gate(e)) return done(null);
+        err.textContent = e.message;
+        err.hidden = false;
+      }
+    });
+    dlg.append(el('h2', { textContent: `${w.name} — nima oldi?` }), q, list, chosen,
+      el('div', { className: 'exp-cash' }, el('label', { className: 'pay-row' }, el('span', { textContent: 'Naqd avans' }), cash), el('label', { className: 'pay-row' }, el('span', { textContent: 'Izoh' }), note)),
+      el('div', { className: 'exp-sum' }, el('span', { textContent: 'Jami (ish haqidan ushlanadi)' }), total), err, ok,
+      el('button', { type: 'button', className: 'btn btn-ghost btn-wide', textContent: 'Bekor qilish', onclick: () => done(null) }));
+    dlg.addEventListener('close', () => {
+      dlg.remove();
+      resolve(null);
+    });
+    document.body.append(dlg);
+    dlg.showModal();
+    setTimeout(() => q.focus(), 50);
+  });
 }
 
 // 📒 Qarzlar: ochiq/yopilgan qarzlar, qidiruv (ism yoki telefon), qarz to'lovini olish
@@ -925,7 +1630,8 @@ async function payDialog({ title, total, pending = 0, note = '' }) {
     const ups = [...new Set([total, ...[10000, 50000, 100000].map((r) => Math.ceil(total / r) * r), Math.ceil(total / 100000) * 100000 + 100000])].filter((v) => v >= total).slice(0, 4);
     cashBox.append(
       el('label', { className: 'pay-row' }, el('span', { textContent: 'Berildi' }), received),
-      el('div', { className: 'chips quick-chips' }, ups.map((v) => el('button', { type: 'button', textContent: v === total ? 'Aniq' : money(v), onclick: () => { received.value = String(v); paintChange(); } }))),
+      el('div', { className: 'chips quick-chips' }, ups.map((v) => el('button', { type: 'button', textContent: v === total ? 'Aniq' : money(v), onclick: () => { received.value = String(v); received.dataset.fresh = '1'; paintChange(); } }))),
+      keypad(received, { onChange: paintChange, thousands: true }),
       el('div', { className: 'pay-row' }, el('span', { textContent: 'Qaytim' }), change));
     const methods = el('div', { className: 'pay-methods' });
     let ok = null;
@@ -1094,6 +1800,12 @@ async function viewOrder(id, back) {
     el('ul', { className: 'order-lines big' }, order.items.map((i) => el('li', {},
       el('span', {}, `${qtyText(i)} ${i.name}`, i.mods?.length ? el('small', { className: 'line-mods', textContent: modsLine(i.mods) }) : '', i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : ''),
       el('span', { className: 'line-right' }, el('span', { textContent: formatPrice(i.sum) }),
+        order.status === 'qabul' && !order.payment && can('order.edit') ? el('button', { type: 'button', className: 'line-edit', ariaLabel: `${i.name} — ${i.unit === 'kg' ? 'og‘irligini' : 'sonini'} o‘zgartirish`, title: i.unit === 'kg' ? 'Og‘irligini o‘zgartirish' : 'Sonini o‘zgartirish', textContent: i.unit === 'kg' ? '⚖' : '✎', onclick: async () => {
+          const r = await qtyEditDialog(order, i);
+          if (!r) return;
+          poll();
+          viewOrder(order.id, back);
+        } }) : '',
         canVoid ? el('button', { type: 'button', className: 'line-void', ariaLabel: `${i.name} — olib tashlash`, title: 'Olib tashlash', textContent: '−', onclick: () => voidItem(order, i, back) }) : '')))),
     order.voided?.length ? el('ul', { className: 'order-lines voided' }, order.voided.map((v) => el('li', {},
       el('span', {}, `✕ ${v.unit === 'kg' ? `${String(v.qty).replace('.', ',')} kg` : `${v.qty} ×`} ${v.name}`, el('small', { className: 'line-mods', textContent: `${v.reason}${v.byName ? ` · ${v.byName}` : ''}` })),
@@ -1199,7 +1911,7 @@ function cancelTabDialog(tab) {
       poll();
       if (r.mison?.length) alert(`Chek saytda o‘chirildi.\n\nMison’dan o‘chmadi:\n${r.mison.join('\n')}\n\nMison kassasining o‘zida o‘chiring.`);
       else toastDone(`${tab.tableLabel} — chek o‘chirildi`);
-      location.hash = 'stollar';
+      location.hash = 'cheklar';
     } catch (e) {
       ok.disabled = false;
       if (gate(e)) return dlg.close();
@@ -1212,11 +1924,60 @@ function cancelTabDialog(tab) {
     el('div', { className: 'chips quick-chips' }, TAB_CANCEL_REASONS.map((t) => el('button', { type: 'button', textContent: t, onclick: () => { reason.value = t; } }))),
     reason, err, ok));
 }
+// Yopilgan yoki o'chirilgan hisobni qayta ochish (xato yopilganda): to'lov bekor qilinadi, stol yana band bo'ladi,
+// o'chirilgan bo'lsa — buyurtmalar tiklanadi va oshxonaga "QAYTA TIKLANDI" cheki chiqadi
+const REOPEN_REASONS = ['Xato yopildi', 'Noto‘g‘ri to‘lov turi', 'Taom qo‘shish kerak', 'Xato o‘chirildi'];
+function reopenTabDialog(tab) {
+  const reason = el('textarea', { id: 'tab-reopen-reason', rows: 2, maxLength: 200, className: 'pos-comment', placeholder: 'Sabab (majburiy)' });
+  const err = el('p', { className: 'form-error', hidden: true });
+  const ok = el('button', { type: 'button', className: 'btn btn-primary btn-wide', textContent: `↩ ${tab.tableLabel} — ${tab.cancelled ? 'chekni tiklash' : 'qayta ochish'}` });
+  let dlg = null;
+  ok.addEventListener('click', async () => {
+    if (reason.value.trim().length < 3) {
+      err.textContent = 'Sababini yozing yoki tanlang.';
+      err.hidden = false;
+      return;
+    }
+    ok.disabled = true;
+    try {
+      const r = await api(`/api/kassa/tabs/${tab.id}/reopen`, { method: 'POST', body: JSON.stringify({ reason: reason.value.trim() }) });
+      dlg.close();
+      poll();
+      const notes = [
+        r.payment ? `${formatPrice(r.payment.amount)} (${r.payment.label}) to‘lovi bekor qilindi` : '',
+        r.restored ? `${r.restored} ta buyurtma tiklandi` : '',
+      ].filter(Boolean).join(' · ');
+      toastDone(`${r.tab.tableLabel} qayta ochildi${notes ? ` · ${notes}` : ''}`);
+      if (r.busy?.length || r.misonGone) {
+        alert([
+          r.busy?.length ? `${r.busy.join(', ')} hozir band (boshqa hisob). Hisob stolsiz ochildi — “Birlashtirish” yoki “Ko‘chirish” bilan stolga qo‘shing.` : '',
+          r.misonGone ? `${r.misonGone} ta buyurtma Mison’dan o‘chirilgan edi — Mison kassasida qayta kiriting.` : '',
+        ].filter(Boolean).join('\n\n'));
+      }
+      location.hash = `hisob=${tab.id}`;
+      viewTab(tab.id);
+    } catch (e) {
+      ok.disabled = false;
+      if (gate(e)) return dlg.close();
+      err.textContent = e.message;
+      err.hidden = false;
+    }
+  });
+  const what = tab.cancelled
+    ? `O‘chirilgan buyurtmalar (${formatPrice(tab.cancelled.sum)}) tiklanadi, oshxonaga “QAYTA TIKLANDI” cheki chiqadi. Stol yana band bo‘ladi.`
+    : `Hisob yana ochiq bo‘ladi, stol band bo‘ladi.${tab.payment ? ` Olingan to‘lov (${formatPrice(tab.payment.amount || tab.total)}, ${tab.payment.label}) bekor qilinadi — yopganda to‘lovni qayta kiritasiz.` : ''}`;
+  dlg = toolDialog(`${tab.cancelled ? 'Chekni tiklash' : 'Qayta ochish'} · ${tab.tableLabel}`, el('div', { className: 'ctl' },
+    el('p', { className: 'notice', textContent: `${what} Kim va nega ochgani hisobda va Telegram guruhida ko‘rinadi.` }),
+    el('div', { className: 'chips quick-chips' }, REOPEN_REASONS.map((t) => el('button', { type: 'button', textContent: t, onclick: () => { reason.value = t; } }))),
+    reason, err, ok));
+}
 function voidItem(order, item, back, { after = null } = {}) {
   const dlg = el('dialog', { className: 'pay-dialog cancel-dialog' });
   const kg = item.unit === 'kg';
   let qty = 1;
   const qtyEl = el('strong', { className: 'void-qty', textContent: '1' });
+  // kg taom: qancha olib tashlanadi (sukut — hammasi), masalan 2,5 kg dan 1 kg
+  const kgIn = kg ? el('input', { type: 'text', inputMode: 'decimal', className: 'pos-kg void-kg', autocomplete: 'off', ariaLabel: 'Olib tashlanadigan og‘irlik, kg', value: kgNum(item.qty) }) : null;
   const step = (d) => {
     qty = Math.min(item.qty, Math.max(1, qty + d));
     qtyEl.textContent = qty;
@@ -1230,9 +1991,15 @@ function voidItem(order, item, back, { after = null } = {}) {
       err.hidden = false;
       return;
     }
+    const sendQty = kg ? Math.round(Number(kgIn.value.replace(/\s/g, '').replace(',', '.')) * 1000) / 1000 : qty;
+    if (kg && !(sendQty > 0 && sendQty <= item.qty)) {
+      err.textContent = `Og‘irlikni 0 dan ${kgNum(item.qty)} kg gacha yozing.`;
+      err.hidden = false;
+      return;
+    }
     ok.disabled = true;
     try {
-      const r = await api(`/api/kassa/orders/${order.id}/void`, { method: 'POST', body: JSON.stringify({ idx: item.idx, qty, reason: reason.value.trim() }) });
+      const r = await api(`/api/kassa/orders/${order.id}/void`, { method: 'POST', body: JSON.stringify({ idx: item.idx, qty: sendQty, reason: reason.value.trim() }) });
       dlg.close();
       poll();
       if (r.misonOpen) alert('Taom saytdagi hisobdan olib tashlandi.\n\nMison kassasida ham shu taomni olib tashlang (Mison buyurtmasi API orqali o‘zgarmaydi).');
@@ -1247,7 +2014,9 @@ function voidItem(order, item, back, { after = null } = {}) {
   });
   dlg.append(
     el('h2', { textContent: `Olib tashlash · #${order.number}` }),
-    el('p', { textContent: `${item.name} — ${kg ? `${String(item.qty).replace('.', ',')} kg (to‘liq)` : `${item.qty} ta bor`}` }),
+    el('p', { textContent: `${item.name} — ${kg ? `${kgNum(item.qty)} kg bor` : `${item.qty} ta bor`}` }),
+    kg ? el('label', { className: 'pos-kg-row' }, el('span', { textContent: 'Qancha olib tashlanadi, kg' }), kgIn,
+      el('span', { className: 'chips quick-chips' }, [...new Set([1, 0.5, item.qty].filter((v) => v <= item.qty))].map((v) => el('button', { type: 'button', textContent: v === item.qty ? `Hammasi (${kgNum(v)} kg)` : `${kgNum(v)} kg`, onclick: () => { kgIn.value = kgNum(v); } })))) : '',
     !kg && item.qty > 1 ? el('div', { className: 'void-step' }, el('button', { type: 'button', className: 'btn btn-ghost', textContent: '−', onclick: () => step(-1) }), qtyEl, el('button', { type: 'button', className: 'btn btn-ghost', textContent: '+', onclick: () => step(1) }), el('span', { className: 'muted', textContent: 'ta' })) : '',
     el('div', { className: 'chips quick-chips' }, VOID_REASONS.map((t) => el('button', { type: 'button', textContent: t, onclick: () => { reason.value = t; } }))),
     reason, err,
@@ -1314,38 +2083,6 @@ async function viewDeliveries() {
 }
 
 /* ───────── Tarix ───────── */
-async function viewHistory() {
-  onLive = null;
-  const box = el('div', { className: 'kassa-tabs' });
-  const sum = el('div', { className: 'staff-stats' });
-  const chips = el('div', { className: 'chips' });
-  async function load() {
-    chips.replaceChildren(...[[1, 'Bugun'], [2, 'Kecha bilan'], [7, '7 kun'], [30, '30 kun']].map(([d, t]) => {
-      const b = el('button', { type: 'button', textContent: t });
-      b.setAttribute('aria-pressed', String(state.histDays === d));
-      b.addEventListener('click', () => { state.histDays = d; load(); });
-      return b;
-    }));
-    box.replaceChildren(el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
-    let items;
-    try {
-      ({ items } = await api(`/api/kassa/tabs?scope=closed&days=${state.histDays}`));
-    } catch (e) {
-      if (gate(e)) return;
-      return box.replaceChildren(el('p', { className: 'form-error', textContent: e.message }));
-    }
-    const paid = items.filter((t) => !t.mergedInto);
-    const stat = (n, label) => el('div', { className: 'staff-stat' }, el('strong', { textContent: n }), el('span', { textContent: label }));
-    sum.replaceChildren(stat(paid.length, 'yopilgan stol'), stat(money(paid.reduce((s, t) => s + t.total, 0)), 'jami, so‘m'), stat(money(paid.reduce((s, t) => s + t.service, 0)), 'xizmat haqi, so‘m'));
-    box.replaceChildren(...(items.length ? items.map((t, i) => el('button', { type: 'button', className: 'tab-card is-closed reveal', style: `--i:${Math.min(i, 12)}`, onclick: () => (location.hash = `hisob=${t.id}`) },
-      el('span', { className: 'tab-card-table', textContent: t.tableLabel }),
-      el('span', { className: 'tab-card-meta muted small', textContent: `${new Date(t.closedAt).toLocaleDateString('ru-RU')} · ${fmtTime(t.openedAt)}–${fmtTime(t.closedAt)}${t.closedByName ? ` · ${t.closedByName}` : ''}${t.waiterName ? ` · ${t.waiterName}` : ''}` }),
-      el('span', { className: 'tab-card-total', textContent: formatPrice(t.total) }))) : [el('p', { className: 'empty-line', textContent: 'Bu davrda yopilgan hisob yo‘q.' })]));
-  }
-  app.replaceChildren(el('div', { className: 'view-head' }, el('h1', { textContent: 'Tarix' }), el('p', { className: 'muted', textContent: 'Yopilgan stol hisoblari faqat shu yerda saqlanadi.' })), chips, sum, box);
-  await load();
-}
-
 /* ───────── Smena ───────── */
 const dt = (iso) => (iso ? new Date(iso).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—');
 function reportBlocks(r) {
@@ -1464,6 +2201,7 @@ async function viewShift(id = '') {
       const v = await moneyDialog({ title: 'Smenani ochish', text: 'Kassadagi boshlang‘ich naqd pulni sanab yozing (mayda pul).', amountLabel: 'Boshlang‘ich naqd' });
       if (!v) return;
       if (await post('open', { openingCash: v.amount }, open)) {
+        Object.assign(SHIFT, { known: true, open: true });
         toastDone('Smena ochildi');
         viewShift();
       }
@@ -1504,6 +2242,7 @@ async function viewShift(id = '') {
         });
         if (!v) return;
         const res = await post('close', { countedCash: v.amount, note: v.reason }, close);
+        if (res) SHIFT.open = false;
         if (!res) return;
         if (res.print?.printed && res.print.self) printHere();
         toastDone(`Smena #${c.number} yopildi${res.shift.diff ? ` · farq ${formatPrice(res.shift.diff)}` : ''}${res.print?.printed ? ' · Z-hisobot chiqyapti' : ''}`);
@@ -1528,12 +2267,69 @@ async function viewShift(id = '') {
 }
 
 /* ───────── Yo'naltirish ───────── */
-const backTo = (tab) => el('button', { type: 'button', className: 'back', onclick: () => (location.hash = tab || 'stollar') }, '← Orqaga');
+const backTo = (tab) => el('button', { type: 'button', className: 'back', onclick: () => (location.hash = tab || 'cheklar') }, '← Orqaga');
 const currentTab = () => {
   const h = location.hash.slice(1);
-  if (h.startsWith('hisob=')) return 'stollar';
-  return TABS.includes(h) ? h : 'stollar';
+  if (h.startsWith('hisob=') || h.startsWith('yangi=')) return 'hisob';
+  if (h.startsWith('xarajat=')) return 'xarajat';
+  return TABS.includes(h) ? h : 'cheklar';
 };
+// Hisob ekranidan chiqishda yuborilmagan taomlar so'raladi
+const guardLeave = (go) => (currentTab() === 'hisob' && KP_LEAVE.fn ? KP_LEAVE.fn(go) : go());
+
+/* ───────── Tepadagi tugmalar: Qo'shish · Stol · O'zim bilan · Yangilash · Menyu · Chiqish ───────── */
+let navWired = false;
+function wireNav() {
+  if (navWired) return;
+  navWired = true;
+  const nav = $('#kassa-tabs');
+  nav.addEventListener('click', (e) => {
+    const a = e.target.closest('a[data-tab]');
+    if (a && currentTab() === 'hisob') {
+      e.preventDefault();
+      return guardLeave(() => { location.hash = a.dataset.tab; });
+    }
+    const b = e.target.closest('button[data-act]');
+    if (!b) return;
+    const what = b.dataset.act;
+    if (what === 'add') guardLeave(() => newOrderPicker());
+    else if (what === 'saboy') guardLeave(() => { location.hash = 'yangi=saboy'; });
+    else if (what === 'refresh') {
+      dropMenuCache();
+      poll();
+      route();
+    } else if (what === 'menu') appMenu();
+    else if (what === 'logout') guardLeave(() => logout());
+  });
+}
+// Menyu: buyurtmadan boshqa hamma imkoniyatlar
+function appMenu() {
+  const live2 = live.items.filter((o) => o.status === 'yangi').length + live.calls.length;
+  const items = [
+    ['cheklar', '🧾', 'Ochiq cheklar', true],
+    ['stollar', '🪑', 'Stollar', true],
+    ['yetkazish', '🛵', 'Yetkazib berish', can('delivery.manage')],
+    ['smena', '💼', 'Smena (X / Z hisobot, kassaga pul)', canAny('shift.open', 'shift.close', 'shift.cash', 'reports.view')],
+    ['tarix', '↺', 'Yopilgan cheklar', can('tab.history')],
+    ['hisobot', '📊', 'Savdo hisoboti', can('reports.view')],
+    ['qarzlar', '📒', 'Qarzlar', can('debt.collect')],
+    ['xarajat', '👷', 'Ishchilar xarajati', can('staff.expense')],
+    ['ishhaqi', '💰', 'Xodimlar ish haqi', can('wages.view')],
+    ['sozlamalar', '⚙', 'Kassa sozlamalari', true],
+  ].filter((x) => x[3]);
+  let dlg = null;
+  const go = (h) => {
+    dlg?.close();
+    guardLeave(() => { location.hash = h; });
+  };
+  const cur = currentTab();
+  dlg = toolDialog('Menyu', el('div', { className: 'km-menu' },
+    live2 ? el('p', { className: 'notice is-warn', textContent: `🔔 Tasdiqlanmagan buyurtma va chaqiruvlar: ${live2} ta — “Stollar”da ko‘rinadi` }) : '',
+    el('div', { className: 'km-grid' }, items.map(([h, icon, label]) => el('button', { type: 'button', className: `km-item${cur === h ? ' is-on' : ''}`, onclick: () => go(h) },
+      el('b', { textContent: icon, ariaHidden: 'true' }), el('span', { textContent: label })))),
+    el('p', { className: 'muted small km-who', textContent: `${profile?.name || ''}${siteInfo.name ? ` · ${siteInfo.name}` : ''}` })));
+  dlg.classList.add('km-dlg');
+}
 function route() {
   stopView();
   onLive = null;
@@ -1542,23 +2338,31 @@ function route() {
   const tab = currentTab();
   const nav = $('#kassa-tabs');
   nav.hidden = false;
-  const allowed = { yetkazish: can('delivery.manage'), tarix: can('tab.history'), smena: canAny('shift.open', 'shift.close', 'shift.cash', 'reports.view') };
+  wireNav();
+  KP_LEAVE.fn = null;
   for (const a of nav.querySelectorAll('a')) {
-    a.hidden = allowed[a.dataset.tab] === false;
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
+  for (const b of nav.querySelectorAll('[data-act="add"], [data-act="saboy"]')) b.hidden = !can('order.create');
+  document.body.classList.toggle('kassa-order', tab === 'hisob');
+  screenHead('');
   window.scrollTo(0, 0);
   const h = location.hash.slice(1);
+  if (shiftLocked(tab)) return viewShiftGate();
   if (h.startsWith('hisob=')) return viewTab(h.slice(6));
+  if (h.startsWith('yangi=') && can('order.create')) return viewTab(`new:${decodeURIComponent(h.slice(6))}`);
+  if (h.startsWith('xarajat=') && can('staff.expense')) return viewWorker(decodeURIComponent(h.slice(8)));
+  if (tab === 'xarajat' && can('staff.expense')) return viewWorkers();
   if (tab === 'yetkazish' && can('delivery.manage')) return viewDeliveries();
-  if (tab === 'tarix' && can('tab.history')) return viewHistory();
+  if (tab === 'tarix' && can('tab.history')) return viewChecks({ closed: true });
   if (tab === 'smena' && canAny('shift.open', 'shift.close', 'shift.cash', 'reports.view')) return viewShift();
   if (tab === 'sozlamalar') return viewSettings();
   if (tab === 'hisobot' && can('reports.view')) return viewReport();
   if (tab === 'ishhaqi' && can('wages.view')) return viewWages();
   if (tab === 'qarzlar' && can('debt.collect')) return viewDebts();
-  return viewFloor();
+  if (tab === 'stollar') return viewFloor();
+  return viewChecks();
 }
 
 function gate(e) {
@@ -1599,9 +2403,8 @@ function start() {
   $('#staff-name').textContent = profile.name || '';
   if (!can('page.kassa')) return gate({ status: 403, message: 'Sizga kassa sahifasi ochilmagan.' });
   if (!$('.sound-toggle')) $('#staff-name').after(soundToggle());
-  if (!$('.logout-mini')) $('.app-header').append(el('button', { type: 'button', className: 'logout-mini', textContent: 'Chiqish', onclick: logout }));
   poll();
-  route();
+  checkShift().finally(route);
 }
 
 function showLogin() {

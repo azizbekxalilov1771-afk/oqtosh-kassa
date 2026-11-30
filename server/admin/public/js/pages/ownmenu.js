@@ -35,6 +35,8 @@ export async function render(root) {
     const desc = textField({ label: 'Tarkibi / izoh', value: i.description || '', rows: 3, maxlength: 300 });
     const image = imageField({ label: 'Rasm', value: i.image || '' });
     const available = toggleField({ label: 'Sotuvda bor (o‘chirilsa — stop-listda)', checked: i.available !== false });
+    // spirtli ichimlik va sigaretni onlayn sotish taqiqlangan — faqat ofitsiant/kassa yozadi
+    const staffOnly = toggleField({ label: 'Faqat zalda (saytda, Telegram’da va yetkazishda ko‘rinmaydi — spirtli ichimlik, sigaret)', checked: Boolean(i.staffOnly) });
     const err = el('p', { className: 'form-error', hidden: true });
     const dlg = el('dialog', { className: 'edit-dialog' });
     const close = () => dlg.close();
@@ -45,7 +47,7 @@ export async function render(root) {
           method: 'PUT',
           body: {
             name: name.get(), category: category.get() === NEW ? newCat.get() : category.get(), price: price.get(),
-            weight: weight.get(), perKg: perKg.get(), description: desc.get(), image: image.get(), available: available.get(),
+            weight: weight.get(), perKg: perKg.get(), description: desc.get(), image: image.get(), available: available.get(), staffOnly: staffOnly.get(),
           },
         });
         toast(isNew ? 'Taom qo‘shildi.' : 'Saqlandi.');
@@ -71,7 +73,7 @@ export async function render(root) {
     dlg.append(
       el('h2', { textContent: isNew ? 'Yangi taom' : i.name }),
       el('div', { className: 'grid-2' }, name.node, price.node, category.node, newCat.node, weight.node),
-      perKg.node, desc.node, image.node, available.node,
+      perKg.node, desc.node, image.node, available.node, staffOnly.node,
       i.options?.length ? el('p', { className: 'muted small', textContent: `Qo‘shimchalar (Mison’dan): ${i.options.map((g) => `${g.name}: ${g.items.map((m) => m.name).join(', ')}`).join(' · ')}` }) : '',
       err,
       el('div', { className: 'row wrap dialog-actions' }, save, btn('Bekor', close, 'btn-ghost'), del));
@@ -124,7 +126,7 @@ export async function render(root) {
               i.image ? el('img', { className: 'own-thumb', src: i.image, alt: '', loading: 'lazy' }) : el('span', { className: 'own-thumb is-empty', textContent: '🍽' }),
               el('div', { className: 'item-main' },
                 el('h3', { textContent: i.name }),
-                el('p', { className: 'muted', textContent: [i.weight, i.perKg ? '1 kg narxi' : '', i.options?.length ? `${i.options.length} ta qo‘shimcha guruhi` : ''].filter(Boolean).join(' · ') || ' ' }),
+                el('p', { className: 'muted', textContent: [i.weight, i.perKg ? '1 kg narxi' : '', i.staffOnly ? '🔞 faqat zalda' : '', i.options?.length ? `${i.options.length} ta qo‘shimcha guruhi` : ''].filter(Boolean).join(' · ') || ' ' }),
                 i.description ? el('p', { className: 'own-desc small', textContent: i.description }) : el('p', { className: 'own-desc small is-empty', textContent: 'izoh yo‘q' })),
               el('strong', { className: 'own-price', textContent: `${num(i.price)} so‘m` }),
               el('label', { className: 'toggle' }, sw),

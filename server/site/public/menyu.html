@@ -2,7 +2,7 @@
 <html lang="uz">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>Menyu — Oqtosh Restoran</title>
   <meta name="description" content="Oqtosh Restoran menyusi va narxlari. Savollaringizga yordamchi darhol javob beradi.">
   <meta name="theme-color" content="#0b0b0d">
@@ -68,20 +68,7 @@
           <button role="tab" id="tab-complaint" aria-controls="pane-complaint" aria-selected="false" tabindex="-1">Shikoyat qoldirish</button>
         </div>
 
-        <div class="pane" id="pane-chat" role="tabpanel" aria-labelledby="tab-chat">
-          <div class="chat-log" id="chat-log" aria-live="polite">
-            <div class="msg bot">Assalomu alaykum! Menyu, narxlar yoki ish vaqti haqida so‘rang.</div>
-          </div>
-          <div class="suggestions" id="suggestions">
-            <button type="button">Bugun soat nechagacha ishlaysizlar?</button>
-            <button type="button">Eng mashhur taomingiz qaysi?</button>
-            <button type="button">Yetkazib berish bormi?</button>
-          </div>
-          <form class="chat-form" id="chat-form">
-            <input id="chat-input" name="q" maxlength="1000" autocomplete="off" placeholder="Savolingizni yozing" aria-label="Savol" required>
-            <button class="btn" type="submit">Yuborish</button>
-          </form>
-        </div>
+        <div class="pane" id="pane-chat" role="tabpanel" aria-labelledby="tab-chat"></div>
 
         <div class="pane" id="pane-complaint" role="tabpanel" aria-labelledby="tab-complaint" hidden>
           <form id="complaint-form" class="complaint-form" novalidate>

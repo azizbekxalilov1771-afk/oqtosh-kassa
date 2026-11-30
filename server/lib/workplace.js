@@ -4,7 +4,7 @@ import { getDb } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
 import { normalizePhone, STAFF_ROLES, getCustomer } from './customers.js';
 import { str } from './validate.js';
-import { hmacHex, sha256 } from './crypto.js';
+import { hmacHex, sha256, encrypt, decrypt } from './crypto.js';
 
 // Xodimlar uchun ikkinchi kirish yo'li: telefon raqami + parol, faqat restoran Wi‑Fi'sidan.
 // Telefon qaysi Wi‑Fi'ga ulanganini sayt bilmaydi — lekin bir routerdagi hamma qurilmalar internetga
@@ -101,7 +101,15 @@ const WEAK = new Set(['0000', '1111', '2222', '3333', '4444', '5555', '6666', '7
 const pinKeyOf = (pin) => hmacHex('staff-pin', `pin:${pin}`);
 const pinTag = () => hmacHex('staff-pin', 'tag').slice(0, 8);
 const keyed = (c) => Boolean(c.pinKey) && c.pinTag === pinTag();
-const pinFields = (pin) => ({ pwHash: hashPassword(pin), pinKey: pinKeyOf(pin), pinTag: pinTag() });
+// pinBox — PIN shifrlangan holda: admin panelda "👁 PIN" bilan ko'rinadi (faqat admin; har ko'rish jurnalga yoziladi)
+const pinBoxOf = (pin) => {
+  try {
+    return encrypt(String(pin));
+  } catch {
+    return null;
+  }
+};
+const pinFields = (pin) => ({ pwHash: hashPassword(pin), pinKey: pinKeyOf(pin), pinTag: pinTag(), pinBox: pinBoxOf(pin) });
 
 async function staffDocs(db) {
   const snaps = await Promise.all(STAFF_ROLES.map((r) => db.collection('customers').where('role', '==', r).limit(300).get()));
@@ -164,7 +172,7 @@ export async function clearStaffPassword(id) {
   const c = await getCustomer(id);
   if (!c) throw new AppError(404, 'Xodim topilmadi.');
   const db = await needDb();
-  await db.collection('customers').doc(c.id).update({ pwHash: '', pinKey: '', pinTag: '', pwVersion: (c.pwVersion || 0) + 1, pwSetAtMs: 0, updatedAt: new Date() });
+  await db.collection('customers').doc(c.id).update({ pwHash: '', pinKey: '', pinTag: '', pinBox: null, pwVersion: (c.pwVersion || 0) + 1, pwSetAtMs: 0, updatedAt: new Date() });
   return { ok: true };
 }
 
@@ -217,7 +225,8 @@ export async function passwordLogin(ip, { phone, password }) {
     await doc.ref.update(fails >= MAX_FAILS ? { pwFails: 0, pwLockUntilMs: now + LOCK_MS } : { pwFails: fails });
     throw wrong;
   }
-  if (c.pwFails || c.pwLockUntilMs) await doc.ref.update({ pwFails: 0, pwLockUntilMs: 0 });
+  const fix = { ...(c.pwFails || c.pwLockUntilMs ? { pwFails: 0, pwLockUntilMs: 0 } : {}), ...(c.pinBox ? {} : { pinBox: pinBoxOf(String(password).trim()) }) };
+  if (Object.keys(fix).length) await doc.ref.update(fix);
   return { id: doc.id, ...c };
 }
 
@@ -250,10 +259,22 @@ export async function pinLogin(ip, { pin }) {
     return fail(new AppError(403, `Faqat restoran Wi‑Fi’siga ulanganda kirish mumkin. Wi‑Fi’ni yoqing (mobil internet emas).${ip ? ` Tarmoq: ${normalizeIp(ip)}` : ''}`));
   }
   const patch = keyed(c) ? {} : { pinKey: pinKeyOf(v), pinTag: pinTag() }; // eski PIN — izi yoziladi
+  if (!c.pinBox) patch.pinBox = pinBoxOf(v); // eski PIN — endi admin panelda ko'rinadi
   if (c.pwFails || c.pwLockUntilMs) Object.assign(patch, { pwFails: 0, pwLockUntilMs: 0 });
   if (Object.keys(patch).length) await doc.ref.update(patch);
   if (g.fails) await guard.set({ fails: 0, firstFailMs: 0, lockUntilMs: 0 });
   return { id: doc.id, ...c, ...patch };
+}
+
+// Admin: xodimlarning PIN'lari (shifrdan ochib). Eski PIN (shifrlangan nusxasi yo'q) — xodim bir marta kirgach ko'rinadi.
+export async function staffPins() {
+  const db = await needDb();
+  const out = {};
+  for (const d of await staffDocs(db)) {
+    const c = d.data();
+    if (c.pwHash) out[d.id] = decrypt(c.pinBox) || '';
+  }
+  return out;
 }
 
 /* ───────── Admin: ishxona tarmog'i ───────── */

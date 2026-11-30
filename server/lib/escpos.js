@@ -53,7 +53,7 @@ export function wrap(text, width) {
 }
 
 // Matn → QR rasm (oq hoshiya bilan), eni ~dots nuqta
-export function qrBitmap(text, dots = 264) {
+export function qrBitmap(text, dots = 264, maxScale = 8) {
   if (!text) return null;
   let m;
   try {
@@ -63,7 +63,7 @@ export function qrBitmap(text, dots = 264) {
   }
   const quiet = 2;
   const n = m.length + quiet * 2;
-  const scale = Math.max(2, Math.min(8, Math.floor(dots / n)));
+  const scale = Math.max(2, Math.min(maxScale, Math.floor(dots / n)));
   const w = Math.ceil((n * scale) / 8) * 8;
   const h = n * scale;
   const xb = w / 8;
@@ -102,17 +102,18 @@ export class Ticket {
     return this.raw(ESC, 0x61, a === 'center' ? 1 : a === 'right' ? 2 : 0);
   }
 
+  // size: 1 — oddiy, 'tall' — baland, 2 — 2 barobar (eni va bo'yi), 3 — 3 barobar (chek raqami uchun)
   style({ bold = false, size = 1 } = {}) {
-    const n = size === 2 ? 0x11 : size === 'tall' ? 0x01 : 0x00;
+    const n = size === 3 ? 0x22 : size === 2 ? 0x11 : size === 'tall' ? 0x01 : 0x00;
     return this.raw(ESC, 0x45, bold ? 1 : 0, GS, 0x21, n);
   }
 
   cols(size) {
-    return size === 2 ? Math.floor(this.width / 2) : this.width;
+    return size === 3 ? Math.floor(this.width / 3) : size === 2 ? Math.floor(this.width / 2) : this.width;
   }
 
   note(t, opts = {}) {
-    this.view.push({ t, a: opts.align || 'left', b: Boolean(opts.bold), s: opts.size === 2 ? 2 : opts.size === 'tall' ? 'tall' : 1 });
+    this.view.push({ t, a: opts.align || 'left', b: Boolean(opts.bold), s: [2, 3, 'tall'].includes(opts.size) ? opts.size : 1 });
   }
 
   line(s = '', opts = {}) {
@@ -166,8 +167,8 @@ export class Ticket {
   }
 
   // QR kod — o'zimiz rasm qilib chizamiz (hamma printerda bir xil chiqadi, printerning QR buyrug'iga bog'liq emas)
-  qr(text, { dots = 264 } = {}) {
-    const img = qrBitmap(text, dots);
+  qr(text, { dots = 264, maxScale = 8 } = {}) {
+    const img = qrBitmap(text, dots, maxScale);
     return img ? this.image(img) : this;
   }
 
@@ -191,17 +192,24 @@ const itemLine = (i) => (i.unit === 'kg' ? `${kg(i.qty)} ${i.name}` : `${i.qty} 
 const modsText = (m) => (m?.length ? m.map((x) => (x.qty > 1 ? `${x.name} x${x.qty}` : x.name)).join(', ') : '');
 const out = (t, preview) => (preview ? t.view : t.base64());
 
-const KITCHEN = { title: '', itemSize: 'tall', showNumber: true, showTime: true, showWaiter: true, showHall: false, showComment: true, showMods: true, separateItems: false, feed: 3 };
+const KITCHEN = { title: '', itemSize: 'tall', bigAll: true, showNumber: true, showTime: true, showWaiter: true, showHall: false, showComment: true, showMods: true, separateItems: false, feed: 3 };
+
+// Chek raqami: stol hisobi raqami (bir stoldagi hamma buyurtma bir xil) — eski buyurtmalarda buyurtma raqami
+export const checkNoOf = (o) => o?.checkNo || o?.number || '';
 
 /* ───────── Oshxona cheki (tayyorlash joyiga) ───────── */
-// fmt — admin "Chek ko'rinishi" → Oshxona cheki. cancel — bekor qilingan buyurtma (oshpaz to'xtatsin).
-export function kitchenTicket({ station, order, items, width = 48, beep = false, reprint = false, cancel = false, fmt = {}, preview = false }) {
+// fmt — admin "Chek ko'rinishi" → Oshxona cheki. cancel — bekor qilingan buyurtma (oshpaz to'xtatsin),
+// restore — o'chirilgan hisob qayta ochildi (yana tayyorlansin).
+// bigAll (standart) — hamma yozuv katta: oshpaz uzoqdan o'qisin; chek raqami 3 barobar katta.
+export function kitchenTicket({ station, order, items, width = 48, beep = false, reprint = false, cancel = false, restore = false, fmt = {}, preview = false }) {
   const f = { ...KITCHEN, ...fmt };
+  if (f.bigAll) return kitchenBig({ station, order, items, width, beep, reprint, cancel, restore, f, preview });
   const t = new Ticket({ width });
   if (beep) t.beep();
   t.line(f.title || station, { align: 'center', bold: true, size: 2 });
   if (f.title && station && f.title.toUpperCase() !== station.toUpperCase()) t.line(station, { align: 'center', bold: true });
   if (cancel) t.line('*** BEKOR QILINDI ***', { align: 'center', bold: true, size: 2 });
+  else if (restore) t.line('*** QAYTA TIKLANDI ***', { align: 'center', bold: true, size: 2 });
   else if (reprint) t.line('(qayta chiqarildi)', { align: 'center' });
   t.rule('=');
   // katta harf bilan — faqat stol nomi (oshpaz uzoqdan ko'rsin), zal pastda kichik
@@ -214,7 +222,7 @@ export function kitchenTicket({ station, order, items, width = 48, beep = false,
   t.line(where, { bold: true, size: 2 });
   if (f.showHall && hall && order.mode === 'table') t.line(hall);
   if (order.takeaway && order.mode === 'table') t.line('*** SABOY (olib ketadi) ***', { bold: true });
-  const left = [f.showNumber && `#${order.number}`, f.showTime && time(order.acceptedAtMs || order.createdAtMs)].filter(Boolean).join('  ');
+  const left = [f.showNumber && `#${checkNoOf(order)}`, f.showTime && time(order.acceptedAtMs || order.createdAtMs)].filter(Boolean).join('  ');
   const right = f.showWaiter ? order.acceptedByName || order.createdByName || '' : '';
   if (left || right) t.pair(left, right);
   t.rule();
@@ -228,6 +236,67 @@ export function kitchenTicket({ station, order, items, width = 48, beep = false,
   });
   t.rule();
   if (f.showComment && order.comment) t.line(`Izoh: ${order.comment}`, { bold: true });
+  return out(t.cut(f.feed), preview);
+}
+
+function whereOf(order) {
+  const hall = String(order.tableHall || '').trim();
+  let table = String(order.table || '').trim();
+  if (hall && table.startsWith(hall)) table = table.slice(hall.length).replace(/^\s*[·•|-]\s*/, '').trim();
+  const where = order.mode === 'delivery' ? 'YETKAZISH'
+    : order.mode === 'saboy' ? order.tableLabel || 'SABOY'
+      : /^\d+$/.test(table) ? `Stol ${table}` : table || order.tableLabel || 'Stol';
+  return { hall, where };
+}
+
+// Hamma yozuv katta: 80 mm qog'ozda qatorga 24 harf, 58 mm da — 16
+function kitchenBig({ station, order, items, width, beep, reprint, cancel, restore, f, preview }) {
+  const t = new Ticket({ width });
+  const B = { bold: true, size: 2 };
+  if (beep) t.beep();
+  t.line(f.title || station, { ...B, align: 'center' });
+  if (f.title && station && f.title.toUpperCase() !== station.toUpperCase()) t.line(station, { ...B, align: 'center' });
+  if (cancel) t.line('*** BEKOR QILINDI ***', { ...B, align: 'center' });
+  else if (restore) t.line('*** QAYTA TIKLANDI ***', { ...B, align: 'center' });
+  else if (reprint) t.line('(qayta chiqarildi)', { ...B, align: 'center' });
+  t.rule('=');
+  const { hall, where } = whereOf(order);
+  if (f.showNumber && checkNoOf(order)) t.line(`#${checkNoOf(order)}`, { bold: true, size: 3, align: 'center' });
+  t.line(where, { ...B, align: 'center' });
+  if (f.showHall && hall && order.mode === 'table') t.line(hall, { ...B, align: 'center' });
+  if (order.takeaway && order.mode === 'table') t.line('** SABOY **', { ...B, align: 'center' });
+  const when = f.showTime ? time(order.acceptedAtMs || order.createdAtMs).replace(/^.*,\s*/, '') : '';
+  const who = f.showWaiter ? order.acceptedByName || order.createdByName || '' : '';
+  if (when || who) t.line([when, who].filter(Boolean).join('  '), { size: 2 });
+  t.rule();
+  items.forEach((i, n) => {
+    if (n && f.separateItems) t.rule('.');
+    t.line(itemLine(i), B);
+    const m = f.showMods ? modsText(i.mods) : '';
+    if (m) t.line(`+ ${m}`, { size: 2 });
+    if (i.note) t.line(`>> ${i.note}`, B);
+  });
+  t.rule();
+  if (f.showComment && order.comment) t.line(`Izoh: ${order.comment}`, B);
+  return out(t.cut(f.feed), preview);
+}
+
+// Oshxonaga izoh: stol, chek raqami va izoh — hammasi katta
+export function kitchenNoteTicket({ station, where, checkNo, text, byName = '', width = 48, fmt = {}, preview = false }) {
+  const f = { ...KITCHEN, ...fmt };
+  const t = new Ticket({ width });
+  const B = { bold: true, size: 2 };
+  t.beep();
+  t.line(f.title || station, { ...B, align: 'center' });
+  t.line('*** IZOH ***', { ...B, align: 'center' });
+  t.rule('=');
+  if (checkNo) t.line(`#${checkNo}`, { bold: true, size: 3, align: 'center' });
+  t.line(where || '', { ...B, align: 'center' });
+  const when = time(Date.now()).replace(/^.*,\s*/, '');
+  t.line([when, byName].filter(Boolean).join('  '), { size: 2 });
+  t.rule();
+  t.line(text, B);
+  t.rule();
   return out(t.cut(f.feed), preview);
 }
 
@@ -365,6 +434,16 @@ function payLines(t, p) {
   t.feed(1).line("*** TO'LANDI ***", { align: 'center', bold: true, size: 2 });
 }
 
+/* ───────── Stol QR kodi (har bir stol alohida chek): tepada stol raqami, o'rtada katta QR, pastda yozuv ───────── */
+function qrSticker(t, d, width) {
+  if (d.hall) t.line(String(d.hall).toUpperCase(), { align: 'center', bold: true });
+  const label = String(d.label || '');
+  if (label) t.line(label, { align: 'center', bold: true, size: ascii(label).length <= t.cols(3) ? 3 : 2 });
+  t.feed(1).qr(d.url, { dots: width === 32 ? 340 : 440, maxScale: 14 });
+  for (const l of String(d.text || '').split('\n').map((s) => s.trim()).filter(Boolean)) t.line(l, { align: 'center', bold: true, size: 'tall' });
+  t.feed(1);
+}
+
 export function billTicket({ kind, data, brand, footer, width = 48, number = '', byName = '', fmt = {}, preview = false }) {
   const f = { ...BILL, ...fmt };
   const t = new Ticket({ width });
@@ -380,17 +459,26 @@ export function billTicket({ kind, data, brand, footer, width = 48, number = '',
   }
   if (kind === 'tab' || kind === 'paid') {
     head(t, brand, f, kind === 'paid' ? "TO'LOV CHEKI" : data.kind === 'saboy' ? 'SABOY' : 'HISOB', data.tableLabel || '');
+    if (data.number) t.line(`CHEK #${data.number}`, { align: 'center', bold: true, size: 2 });
+    if (kind === 'paid' && data.copy) t.line('*** NUSXA ***', { align: 'center', bold: true });
     if (f.showWaiter && data.waiterName) t.pair('Ofitsiant', data.waiterName);
+    if (data.guests) t.pair('Mehmonlar', `${data.guests} kishi`);
+    if (data.customerName || data.customerPhone) t.pair('Mijoz', `${data.customerName || ''} ${data.customerPhone || ''}`.trim());
     t.rule();
     tabItems(t, data, f);
     if (kind === 'paid') payLines(t, data.payment || {});
     else if (data.pending) t.line(`Tasdiqlanmagan: ${num(data.pending)} so'm (jamiga kirmagan)`);
+    if (data.note) t.line(`Izoh: ${data.note}`, { bold: true });
   } else if (kind === 'shift') {
     shiftLines(t, data, brand, f);
     return out(t.cut(), preview);
+  } else if (kind === 'qr') {
+    qrSticker(t, data || {}, width);
+    return out(t.cut(), preview);
   } else if (kind === 'order' || kind === 'paidorder') {
     const o = data;
-    head(t, brand, f, kind === 'paidorder' ? "TO'LOV CHEKI" : `BUYURTMA #${o.number}`, o.mode === 'delivery' ? `Yetkazish #${o.number}` : o.tableLabel || '');
+    head(t, brand, f, kind === 'paidorder' ? "TO'LOV CHEKI" : 'BUYURTMA', o.mode === 'delivery' ? 'Yetkazish' : o.tableLabel || '');
+    t.line(`CHEK #${checkNoOf(o)}`, { align: 'center', bold: true, size: 2 });
     if (o.customerName) t.pair('Mijoz', `${o.customerName} ${o.mode === 'delivery' ? o.deliveryPhone || '' : o.customerPhone || ''}`.trim());
     if (o.mode === 'delivery' && o.address?.text) t.line(`Manzil: ${[o.address.text, o.address.apartment && `kv. ${o.address.apartment}`].filter(Boolean).join(', ')}`);
     t.rule();

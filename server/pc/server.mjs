@@ -77,9 +77,9 @@ async function serveApp(req, res, name) {
   fs.createReadStream(file).on('error', () => res.destroy()).pipe(res);
 }
 
-const STAFF_PAGES = ['kassa.html', 'ofitsiant.html', 'kuryer.html', 'ombor.html'];
-const STAFF_ONLY_JS = ['kassa.js', 'ofitsiant.js', 'kuryer.js', 'ombor.js', 'floor.js', 'posorder.js', 'printagent.js', 'print-tick.js', 'pinlogin.js', 'perms.js', 'offline.js'].map((f) => `js/${f}`);
-const STAFF_ASSETS = ['styles.css', 'order.css', 'pos.css', 'favicon.png', 'favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'logo.jpg', 'brand.css', 'sw.js'];
+const STAFF_PAGES = ['kassa.html', 'ofitsiant.html', 'kuryer.html', 'ombor.html', 'oshxona.html'];
+const STAFF_ONLY_JS = ['kassa.js', 'ofitsiant.js', 'kuryer.js', 'ombor.js', 'oshxona.js', 'floor.js', 'posorder.js', 'printagent.js', 'print-tick.js', 'pinlogin.js', 'perms.js', 'offline.js'].map((f) => `js/${f}`);
+const STAFF_ASSETS = ['styles.css', 'order.css', 'pos.css', 'kassa.css', 'oshxona.css', 'favicon.png', 'favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'logo.jpg', 'brand.css', 'sw.js'];
 
 // Boshqa brend (masalan yangi fastfud) shu kod bilan alohida nusxada ishlaganda:
 //   OQ_BRAND_NAME — sahifalardagi "Oqtosh Restoran" o'rniga yoziladigan nom

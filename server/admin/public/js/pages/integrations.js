@@ -30,15 +30,26 @@ const GROUPS = [
     advanced: [['groqFallbackModel', 'Zaxira model', { hint: 'Asosiy model ishlamay qolsa' }]],
   },
   {
-    id: 'telegram', title: 'Telegram botlar — kirish, buyurtmalar, shikoyatlar',
-    desc: 'Shikoyatlar boti saytdagi shikoyatlarni, asosiy bot yangi buyurtmalarni yuboradi: kerakli botga /start yozing (yoki guruhga qo‘shing) va "Chat ID topish"ni bosing. Verifikatsiya boti mijozlarni tasdiqlaydi. Bo‘sh qoldirilgan bot o‘rniga asosiy bot ishlaydi.',
+    id: 'sms', title: 'SMS orqali kirish — Eskiz.uz',
+    desc: 'Mijozlar saytga telefon raqami va SMS kod bilan kiradi. Eskiz kabinetidagi email va parolni yozing. Eskiz faqat tasdiqlangan matnni yuboradi: kabinetda “Шаблоны” bo‘limida shablon yuboring — matnda sayt nomi va kod nima uchunligi bo‘lsin. “Sinov SMS” bosilganda chiqqan matnni aynan shablon qilib yuboring.',
+    fields: [
+      ['eskizEmail', 'Eskiz email', { type: 'email', placeholder: 'kabinetga kiradigan email' }],
+      ['eskizPassword', 'Eskiz parol (API kaliti)'],
+      ['smsText', 'SMS matni', { placeholder: '{site} saytiga kirish uchun tasdiqlash kodi: {code}. Kodni hech kimga bermang.', hint: '{code} — kod, {site} — sayt manzili, {name} — restoran nomi. Bo‘sh bo‘lsa — namunadagi matn.' }],
+      ['smsCodeLength', 'Kod uzunligi', { options: [['6', '6 xona (123456)'], ['5', '5 xona (12345)'], ['4', '4 xona (1234)']], hint: 'Eskiz’da tasdiqlangan shablondagi kod uzunligi bilan bir xil bo‘lsin' }],
+    ],
+    advanced: [['eskizFrom', 'Jo‘natuvchi nomi', { hint: 'Standart: 4546. Eskiz’da o‘z nomingiz (nik) tasdiqlangan bo‘lsa — o‘shani yozing' }]],
+  },
+  {
+    id: 'telegram', title: 'Telegram botlar — buyurtmalar, shikoyatlar',
+    desc: 'Shikoyatlar boti saytdagi shikoyatlarni, asosiy bot yangi buyurtmalarni yuboradi: kerakli botga /start yozing (yoki guruhga qo‘shing) va "Chat ID topish"ni bosing. Bo‘sh qoldirilgan bot o‘rniga asosiy bot ishlaydi.',
     fields: [
       ['telegramComplaintsBotToken', 'Shikoyatlar boti tokeni'],
       ['telegramChatId', 'Shikoyatlar uchun chat ID', { hint: 'Bir nechta bo‘lsa vergul bilan: 123456789, -1001234567890' }],
       ['telegramBotToken', 'Asosiy bot tokeni (buyurtmalar)'],
       ['telegramOrdersChatId', 'Yangi buyurtmalar uchun chat ID (ixtiyoriy)', { hint: 'Masalan, ofitsiantlar guruhi. Bo‘sh bo‘lsa, xabar yuborilmaydi.' }],
-      ['telegramLoginBotToken', 'Verifikatsiya boti tokeni (mijozlar kirishi)'],
     ],
+    advanced: [['telegramLoginBotToken', 'Telegram mini-ilova boti tokeni (ixtiyoriy)']],
   },
 ];
 
@@ -239,6 +250,21 @@ function groupCard(group, state, reload) {
     }), 'btn-ghost'));
     q.id = 'groq-question';
     extra = el('div', { className: 'field' }, el('label', { htmlFor: q.id, textContent: 'Sinov savoli' }), q);
+  }
+
+  if (group.id === 'sms') {
+    const phone = el('input', { type: 'tel', inputMode: 'tel', placeholder: '+998 90 123 45 67', maxLength: 20, ariaLabel: 'Sinov uchun telefon' });
+    phone.id = 'sms-test-phone';
+    extra = el('div', { className: 'field' }, el('label', { htmlFor: phone.id, textContent: 'Sinov SMS qaysi raqamga' }), phone);
+    actions.push(btn('Sinov SMS yuborish', (e) => busy(e.currentTarget, 'Yuborilmoqda…', async () => {
+      try {
+        const r = await api('/test/sms', { method: 'POST', body: { ...overrides(), phone: phone.value } });
+        show(el('p', { className: 'ok-text', textContent: 'Eskiz qabul qildi — SMS bir necha soniyada keladi.' }),
+          el('p', { className: 'muted', textContent: 'Yuborilgan matn (Eskiz shabloni aynan shunday bo‘lsin):' }), el('blockquote', { className: 'reply', textContent: r.text }));
+      } catch (err) {
+        fail(err);
+      }
+    }), 'btn-ghost'));
   }
 
   if (group.id === 'telegram') {

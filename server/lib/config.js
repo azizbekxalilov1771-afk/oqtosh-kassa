@@ -26,6 +26,12 @@ export const FIELDS = {
   telegramComplaintsBotToken: { env: 'TELEGRAM_COMPLAINTS_BOT_TOKEN', secret: true },
   telegramChatId: { env: 'TELEGRAM_CHAT_ID', check: 'chatId' },
   telegramOrdersChatId: { env: 'TELEGRAM_ORDERS_CHAT_ID', check: 'chatId' },
+  // SMS orqali kirish (Eskiz.uz): kabinet email'i va paroli (API kaliti), jo'natuvchi nomi, tasdiqlangan SMS matni ({code})
+  eskizEmail: { env: 'ESKIZ_EMAIL', check: 'email' },
+  eskizPassword: { env: 'ESKIZ_PASSWORD', secret: true },
+  eskizFrom: { env: 'ESKIZ_FROM', def: '4546', check: 'sender' },
+  smsText: { env: 'SMS_TEXT', check: 'smstext' },
+  smsCodeLength: { env: 'SMS_CODE_LENGTH', def: '6', check: 'codelen' }, // Eskiz shablondagi kod uzunligi bilan bir xil bo'lishi kerak
   // To'lov tizimlari (admin panel → To'lovlar). Onlayn tasdiqlash shu kalitlar bilan ulanadi.
   clickServiceId: { env: 'CLICK_SERVICE_ID', check: 'int' },
   clickMerchantId: { env: 'CLICK_MERCHANT_ID', check: 'int' },
@@ -110,6 +116,11 @@ function check(k, f, v) {
   if (f.check === 'posmode' && v && !['mison', 'own'].includes(v)) fail('Rejim: mison yoki own.');
   if (f.check === 'param' && v && !/^[\w.-]{1,60}$/.test(v)) fail('Parametr nomi noto‘g‘ri.');
   if (f.check === 'chatId' && v && !/^(-?\d{3,20}|@\w{3,40})(\s*,\s*(-?\d{3,20}|@\w{3,40}))*$/.test(v)) fail('Chat ID: raqamlar, vergul bilan ajratib.');
+  if (f.check === 'email' && v && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) fail('Email noto‘g‘ri.');
+  if (f.check === 'sender' && v && !/^[\w .-]{1,20}$/.test(v)) fail('Jo‘natuvchi nomi: Eskiz kabinetidagi nom (masalan 4546).');
+  if (f.check === 'smstext' && v && !v.includes('{code}')) fail('SMS matnida {code} bo‘lishi shart — kod shu joyga qo‘yiladi.');
+  if (f.check === 'codelen' && v && !['4', '5', '6'].includes(v)) fail('Kod uzunligi: 4, 5 yoki 6.');
+  if (f.check === 'smstext' && v.length > 300) fail('SMS matni juda uzun.');
   if (f.secret && /\s/.test(v)) fail('Kalitda bo‘sh joy bo‘lmasligi kerak.');
   return v;
 }

@@ -4,7 +4,7 @@ import { getDb } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
 import { getMenu } from './menu.js';
 import { str } from './validate.js';
-import { kitchenTicket } from './escpos.js';
+import { kitchenTicket, kitchenNoteTicket } from './escpos.js';
 import { getReceipt } from './receipt-settings.js';
 import { getPrinter, queueAgentJob, ringNow, onPrinterMoved } from './agent.js';
 
@@ -108,6 +108,32 @@ export async function kassaPrinter() {
   return k.kassaPrinterId ? getPrinter(k.kassaPrinterId) : null;
 }
 
+// Oshxonaga izoh ("tezroq", "achchiq bo'lmasin"…): tanlangan joylarga (bo'sh — hamma joyga) qisqa chek
+export async function printKitchenNote({ where, checkNo, text, byName = '', stations = [] }) {
+  const k = await getKitchen();
+  if (!k.enabled) return { printed: 0, reason: 'Oshxona printeri yoqilmagan (Admin → Tayyorlash joylari).' };
+  const fmt = (await getReceipt().catch(() => null))?.kitchen || {};
+  let live = (k.stations || []).filter((s) => s.on !== false);
+  if (stations.length && live.some((s) => stations.includes(s.name))) live = live.filter((s) => stations.includes(s.name));
+  const sent = [];
+  const missing = [];
+  for (const st of live) {
+    const printer = st.printerId ? await getPrinter(st.printerId) : null;
+    if (!printer) {
+      missing.push(st.name);
+      continue;
+    }
+    await queueAgentJob({
+      printerId: printer.id, kind: 'kitchen', station: st.name, title: `IZOH #${checkNo || ''} · ${where}`,
+      data: kitchenNoteTicket({ station: st.name.toUpperCase(), where, checkNo, text, byName, width: printer.paper === 58 ? 32 : 48, fmt }),
+      copies: 1, byName,
+    }, { doRing: false });
+    sent.push(st.name);
+  }
+  if (sent.length) await ringNow();
+  return { printed: sent.length, stations: sent, missing };
+}
+
 // Buyurtma taomlarini bo'limlarga ajratish
 export function splitByStation(items, k, catOf) {
   const live = (k.stations || []).filter((s) => s.on !== false);
@@ -135,7 +161,7 @@ export function splitByStation(items, k, catOf) {
 
 // Qabul qilingan buyurtma → oshxona cheklari. source: qr | staff | delivery. Xato buyurtmani to'xtatmaydi.
 // cancel — buyurtma bekor qilindi: faqat avval chek chiqqan joylarga "BEKOR QILINDI" cheki
-export async function printKitchen(order, orderId, { source = 'qr', force = false, cancel = false } = {}) {
+export async function printKitchen(order, orderId, { source = 'qr', force = false, cancel = false, restore = false } = {}) {
   try {
     const k = await getKitchen();
     if (!k.enabled && !force) return { printed: 0 };
@@ -155,8 +181,8 @@ export async function printKitchen(order, orderId, { source = 'qr', force = fals
       }
       const where = order.mode === 'delivery' ? 'Yetkazish' : order.tableLabel || `Stol ${order.table || ''}`;
       await queueAgentJob({
-        printerId: printer.id, kind: 'kitchen', station: g.station.name, title: `${cancel ? 'BEKOR ' : ''}#${order.number} · ${where}`,
-        data: kitchenTicket({ station: g.station.name.toUpperCase(), order, items: g.items, width: printer.paper === 58 ? 32 : 48, beep: g.station.beep || cancel, reprint: force && !cancel, cancel, fmt }),
+        printerId: printer.id, kind: 'kitchen', station: g.station.name, title: `${cancel ? 'BEKOR ' : restore ? 'TIKLANDI ' : ''}#${order.checkNo || order.number} · ${where}`,
+        data: kitchenTicket({ station: g.station.name.toUpperCase(), order, items: g.items, width: printer.paper === 58 ? 32 : 48, beep: g.station.beep || cancel || restore, reprint: force && !cancel && !restore, cancel, restore, fmt }),
         copies: g.station.copies || 1, orderId, tabId: order.tabId || '', byName: order.acceptedByName || order.createdByName || '',
       }, { doRing: false });
       sent.push(g.station.name);
@@ -164,7 +190,8 @@ export async function printKitchen(order, orderId, { source = 'qr', force = fals
     if (sent.length) await ringNow();
     if ((sent.length || missing.length) && !orderId.startsWith('__') && !cancel) {
       const db = await getDb();
-      await db?.collection('orders').doc(orderId).update({ kitchenAtMs: Date.now(), kitchenStations: sent, ...(missing.length ? { kitchenMissing: missing } : {}) }).catch(() => {});
+      // oldin chiqqan joylar ham saqlanadi (keyin bekor qilinsa — hammasiga "BEKOR" boradi)
+      await db?.collection('orders').doc(orderId).update({ kitchenAtMs: Date.now(), kitchenStations: [...new Set([...(order.kitchenStations || []), ...sent])], ...(missing.length ? { kitchenMissing: missing } : {}) }).catch(() => {});
     }
     return { printed: sent.length, stations: sent, missing };
   } catch (e) {

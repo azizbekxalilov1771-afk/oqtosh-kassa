@@ -120,15 +120,30 @@ export class ApiError extends Error {
   }
 }
 
-export async function api(path, { method = 'GET', body } = {}) {
-  const token = auth?.currentUser ? await auth.currentUser.getIdToken() : pinSession()?.token;
-  const res = await fetch(`/admin-api${path}`, {
-    method,
-    headers: { Authorization: `Bearer ${token || ''}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
+export async function api(path, { method = 'GET', body } = {}, _retried = false) {
+  // _retried: 401 bo'lsa Firebase tokenini bir marta majburan yangilab, qayta urinamiz.
+  // Token soatiga yangilanadi; keshdagi eskisi ba'zan 401 beradi — shunda bejizga tizimdan chiqib ketmaslik uchun.
+  let token;
+  try {
+    token = auth?.currentUser ? await auth.currentUser.getIdToken(_retried) : pinSession()?.token;
+  } catch {
+    token = pinSession()?.token;
+  }
+  let res;
+  try {
+    res = await fetch(`/admin-api${path}`, {
+      method,
+      headers: { Authorization: `Bearer ${token || ''}`, ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch {
+    // Internet uzilgan / server javob bermadi — tushunarli xabar (xom "Failed to fetch" emas)
+    throw new ApiError('Internet bilan aloqa yo‘q. Ulanishni tekshirib, qayta urinib ko‘ring.', 0, 'network');
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
+    // 401 — Firebase foydalanuvchisi bo'lsa, tokenni yangilab bitta qayta urinish (POST ham xavfsiz: so'rov rad etilgan, bajarilmagan)
+    if (res.status === 401 && auth?.currentUser && !_retried) return api(path, { method, body }, true);
     const err = new ApiError(data.error || `Xatolik (${res.status})`, res.status, data.code);
     if (res.status === 401) window.dispatchEvent(new CustomEvent('admin:unauthorized'));
     throw err;

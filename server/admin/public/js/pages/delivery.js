@@ -4,7 +4,10 @@ import { el, btn, busy, toast, pageHead, card, textField, toggleField, group } f
 // Yetkazib berish sozlamalari: narx masofaga qarab, izoh mijozga ko'rinadi
 export async function render(root) {
   const d = await api('/delivery');
-  const enabled = toggleField({ label: 'Yetkazib berish yoqilgan', checked: d.enabled, hint: 'Yoqilsa, saytda “Restoranda / Yetkazib berish” tanlovi chiqadi.' });
+  // saytda ko'rinishi — bitta joyda: Restoran ma'lumotlari → Onlayn buyurtma
+  const status = el('div', { className: 'row wrap' },
+    el('p', { className: `notice${d.siteOn ? '' : ' warn'}`, textContent: d.siteOn ? '🛵 Saytda yetkazib berish yoqilgan.' : 'Saytda yetkazib berish o‘chiq — mijozlar ko‘rmaydi.' }),
+    btn(d.siteOn ? 'O‘chirish…' : 'Yoqish…', () => document.querySelector('a[data-page="restoran"]')?.click(), 'btn-ghost btn-small'));
   const f = group({
     baseFee: textField({ label: 'Yaqin masofa narxi, so‘m', value: d.baseFee, type: 'number', inputmode: 'numeric' }),
     baseRadiusKm: textField({ label: 'Yaqin masofa, km (masalan, mahalla ichi)', value: d.baseRadiusKm, type: 'number', inputmode: 'decimal' }),
@@ -36,7 +39,7 @@ export async function render(root) {
 
   const save = btn('Saqlash', (e) => busy(e.currentTarget, 'Saqlanmoqda…', async () => {
     try {
-      await api('/delivery', { method: 'PUT', body: { ...f.get(), enabled: enabled.get(), note: note.get(), lat: lat.get(), lng: lng.get() } });
+      await api('/delivery', { method: 'PUT', body: { ...f.get(), enabled: d.enabled, note: note.get(), lat: lat.get(), lng: lng.get() } });
       toast('Saqlandi. Saytda 1 daqiqa ichida ko‘rinadi.');
     } catch (err) {
       toast(err.message, 'error');
@@ -45,7 +48,7 @@ export async function render(root) {
 
   root.append(
     pageHead('Yetkazib berish', 'Mijoz xaritada uyini belgilaydi — narx restorandan masofaga qarab o‘zi hisoblanadi. Buyurtmani kassa tasdiqlaydi, kuryer /kuryer.html sahifasida ko‘radi.', save),
-    card('Holat', '', enabled.node,
+    card('Holat', 'Saytda yoqish yoki o‘chirish — Restoran ma’lumotlari → Onlayn buyurtma.', status,
       d.originFound ? '' : el('p', { className: 'notice warn', textContent: 'Restoran joyi belgilanmagan — yetkazish narxi hamma manzilga bir xil (yaqin masofa narxi). Masofaga qarab hisoblash uchun pastda “Restoran joyi”ni to‘ldiring.' })),
     card('Narx', '', f.node, example),
     card('Mijozga izoh', '', note.node),

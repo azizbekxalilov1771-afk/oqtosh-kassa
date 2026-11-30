@@ -3,9 +3,13 @@ import { pulse, pulseInfo, cached, ttlFor, serverPulseKey } from './pulse.js';
 import { json, readJson, rateLimit, errorResponse } from './http.js';
 import { str } from './validate.js';
 import { getConfig, clearConfigCache, staffSiteUrl } from './config.js';
-import { getMenu } from './menu.js';
+import { getMenu, publicMenu, clearMenuMemory } from './menu.js';
+import { getMenuConfig, staffKgItems, allKgOn } from './menuconfig.js';
+import { setAvailable, clearOwnMemory } from './ownpos.js';
 import { getTables, publicTables } from './tables.js';
-import { tableOccupancy, getCustomerTab, staffTableMap, getTabForStaff, closeTab, listTabs, mergeTabs, setTabWaiter, setTabService, setTabDiscount } from './tabs.js';
+import { kitchenBoard, markKitchenDone, tickKitchenItem } from './kitchenboard.js';
+import { listTechcards, saveTechcard, getKitchenStop, setItemStop, setProductStop } from './techcards.js';
+import { tableOccupancy, getCustomerTab, staffTableMap, getTabForStaff, closeTab, listTabs, mergeTabs, setTabWaiter, setTabService, setTabDiscount, assertTabOwner, setTabGuests, setTabNote, setTabCustomer } from './tabs.js';
 import { publicDelivery, quoteDelivery } from './delivery.js';
 import { listStaff, STAFF_ROLES } from './customers.js';
 import { getRestaurantInfo } from './info.js';
@@ -21,9 +25,12 @@ import { safeEqual } from './crypto.js';
 import { handleTelegramUpdate } from './bot.js';
 import { verifyMisonSignature, noteMisonReject, handleMisonEvent } from './mison-events.js';
 import { startLogin, loginStatus, verifyLogin, reviewLogin, reviewLoginEnabled } from './login.js';
+import { startSmsLogin, verifySmsLogin } from './smslogin.js';
+import { smsConfigured } from './sms.js';
 import { sessionCookie, clearSessionCookie, currentCustomer, requireCustomer, assertSameOrigin } from './session.js';
 import { requireStaffAccess, need, needAny, permsFor } from './perms.js';
 import { UNITS, stockToday, listProducts, listSuppliers, saveProduct, saveSupplier, addReceipt, listMoves, deleteMove, saveCount, stockReport } from './stock.js';
+import { ensureMenuStock } from './supplier-presets.js';
 import { getShiftConfig, shiftReport, shiftBrief, openShift, cashOp, closeShift, listShifts, currentShiftId, shiftForPayment } from './shifts.js';
 import { kassaMethods, methodLabels } from './payments.js';
 import { listDebts, payDebt, debtOfPhone } from './debts.js';
@@ -31,9 +38,10 @@ import { getCustomer, createGuest, publicProfile, renameCustomer } from './custo
 import {
   createOrder, listCustomerOrders, getCustomerOrder, cancelByCustomer,
   listOrdersForStaff, getOrderForStaff, tashkentDay, findTodayByNumber, acceptOrder, rejectOrder, createStaffOrder, reprintKitchen, cancelStaffOrder,
-  listDeliveries, takeDelivery, markDelivered, staffStats, voidOrderItem, payOrder, moveTabToTable, splitTab, cancelTab,
+  listDeliveries, takeDelivery, markDelivered, staffStats, voidOrderItem, payOrder, moveTabToTable, splitTab, cancelTab, reopenTab, editOrderItem, splitToTable, changeTabType, kitchenNote, tabHistory,
 } from './orders.js';
 import { wageReport, getWageRates, saveWageRates } from './wages.js';
+import { listWorkers, saveWorker, addExpense, workerExpenses, deleteExpense } from './staffexp.js';
 import { callWaiter, openCalls, ackCall } from './calls.js';
 import { deleteOwnAccount } from './guests.js';
 import { touchDevice, printInfo, requestPrint, stationJobs, finishJob, printPaid, printDoc } from './printing.js';
@@ -57,8 +65,8 @@ const profileOut = async (c) => ({ ...publicProfile(c), ...(STAFF_ROLES.includes
 
 // scope: 'public' — mijozlar sayti (xodim API'lari yopiq, ular admin saytiga ko'chgan);
 //        'staff'  — admin saytidagi xodim sahifalari (/xodim/...) uchun; 'all' — lokal ishga tushirish va sinov
-const STAFF_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor)(\/|$)|^\/api\/auth\/password$/;
-const STAFF_SITE_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|print-agent|desktop)(\/|$)|^\/api\/(auth\/(password|logout)|me|info|menu|delivery|health)$/;
+const STAFF_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|oshxona)(\/|$)|^\/api\/auth\/password$/;
+const STAFF_SITE_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|oshxona|print-agent|desktop)(\/|$)|^\/api\/(auth\/(password|logout)|me|info|menu|delivery|health)$/;
 
 // Buyurtma, stol hisobi, chaqiruv, smena, chek yoki yetkazishni o'zgartiradigan so'rovlar — muvaffaqiyatli
 // bo'lsa, xodim sahifalariga "yurak urishi" yuboriladi (ular faqat shunda yangilanadi; lib/pulse.js)
@@ -66,7 +74,24 @@ const STAFF_SITE_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|print-agent|desktop)
 const pulseKey = (url) => String(url.searchParams.get('p') || '').replace(/\D/g, '').slice(0, 16);
 // p bo'lmasa (Realtime Database o'chiq) — serverdagi o'zgarish vaqti (Firestore'dagi bitta hujjat)
 const pk = async (url) => pulseKey(url) || `f${await serverPulseKey()}`;
-const PULSE_ROUTE = /^\/api\/(staff|kassa|kuryer|orders?|tab|telegram\/webhook|print-agent)(\/|$)/;
+const PULSE_ROUTE = /^\/api\/(staff|kassa|kuryer|oshxona|orders?|tab|telegram\/webhook|print-agent)(\/|$)/;
+// Stop-list: oshpaz, ofitsiant yoki kassir. Misonsiz rejimda — menyuning o'zida ham; Mison rejimida — saytdagi
+// stop-list (sayt, ofitsiant va kassada "tugadi"; Mison kassasida ham qo'yish kerak)
+async function staffStop(actor, b) {
+  const id = String(b?.id || '');
+  const stopped = b?.available === false;
+  const cfg = await getConfig();
+  if (cfg.posMode === 'own') {
+    await setAvailable(id, !stopped);
+    clearOwnMemory();
+  } else if (!(await getMenu()).items.some((i) => String(i.id) === id)) throw new AppError(404, 'Taom topilmadi. Menyuni yangilang.');
+  await setItemStop(id, stopped, actor, b?.reason);
+  clearMenuMemory();
+  return { ok: true, mison: cfg.posMode !== 'own' };
+}
+// Oshxona uchun menyu: taom, kategoriya, holat (kim to'xtatgan)
+const kitchenMenu = (menu) => (menu.items || []).map((i) => ({ id: String(i.id), name: i.name, category: i.category || '', available: i.available !== false, kitchenStop: i.kitchenStop || null, price: i.price || 0 }));
+
 export async function handleApi(request, opts = {}) {
   const res = await handleApiInner(request, opts);
   if (request.method !== 'GET' && res.status < 400) {
@@ -165,8 +190,8 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
 
     /* ───────── Ochiq ma'lumot ───────── */
     if (route === '/api/site' && method === 'GET') {
-      const [info, sections, news] = await Promise.all([getRestaurantInfo(), getSections(), getNews()]);
-      return json({ info: publicInfo(info), sections: sections.filter((s) => s.visible), news }, 200, PUBLIC_CACHE);
+      const [info, sections, news, cfg] = await Promise.all([getRestaurantInfo(), getSections(), getNews(), getConfig()]);
+      return json({ info: publicInfo(info), sections: sections.filter((s) => s.visible), news, ai: groqConfigured(cfg) }, 200, PUBLIC_CACHE);
     }
     if (route === '/api/delivery' && method === 'GET') return json(await publicDelivery(), 200, { 'Cache-Control': 'public, max-age=60' });
     if (route === '/api/tables/busy' && method === 'GET') {
@@ -178,12 +203,12 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
     }
     if (route === '/api/info' && method === 'GET') {
       const [info, cfg] = await Promise.all([getRestaurantInfo(), getConfig()]);
-      return json({ ...publicInfo(info), loginReady: Boolean(loginBot(cfg).telegramBotToken) }, 200, PUBLIC_CACHE);
+      return json({ ...publicInfo(info), loginReady: smsConfigured(cfg), loginBy: 'sms' }, 200, PUBLIC_CACHE);
     }
     if (route === '/api/news' && method === 'GET') return json({ items: await getNews() }, 200, PUBLIC_CACHE);
     if (route === '/api/menu' && method === 'GET') {
       const { posError, ...menu } = await getMenu(); // POS xatosi faqat admin panelda ko'rinadi
-      return json(menu, 200, PUBLIC_CACHE);
+      return json(publicMenu(menu), 200, PUBLIC_CACHE);
     }
 
     if (route === '/api/chat' && method === 'POST') {
@@ -199,7 +224,18 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       return json({ ok: true, ...(await submitComplaint(body, { userAgent: request.headers.get('user-agent') })) });
     }
 
-    /* ───────── Telegram orqali kirish ───────── */
+    /* ───────── SMS orqali kirish (Eskiz) ───────── */
+    if (route === '/api/auth/sms/start' && method === 'POST') {
+      rateLimit(`sms:${ip}`, 12, 10 * 60_000); // har bir SMS pul — bitta IP'dan ko'p so'rov bo'lmasin (mobil operatorlarda ko'pchilik bitta IP'da)
+      return json(await startSmsLogin(await readJson(request)));
+    }
+    if (route === '/api/auth/sms/verify' && method === 'POST') {
+      rateLimit(`smsv:${ip}`, 30, 10 * 60_000);
+      const customer = await verifySmsLogin(await readJson(request));
+      return json({ profile: await profileOut(customer) }, 200, { 'Set-Cookie': sessionCookie(request, customer) });
+    }
+
+    /* ───────── Telegram orqali kirish (eski; Telegram mini-ilova uchun qoladi) ───────── */
     if (route === '/api/auth/start' && method === 'POST') {
       rateLimit(`login:${ip}`, 10, 10 * 60_000);
       return json(await startLogin());
@@ -229,6 +265,7 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       rateLimit(`guest:${ip}`, 8, 10 * 60_000);
       const b = await readJson(request);
       if (!str(b?.tableId, 40) && !str(b?.table, 10)) throw new AppError(400, 'Stol QR kodini skanerlang.');
+      if ((await getRestaurantInfo()).tableOrdering !== true) throw new AppError(409, 'Restoranda buyurtmani ofitsiant qabul qiladi.');
       const guest = await createGuest({ phone: b.phone, name: b.name });
       return json({ profile: await profileOut(guest) }, 200, { 'Set-Cookie': sessionCookie(request, guest, { hours: 12 }) });
     }
@@ -301,17 +338,25 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
 
     /* ───────── Xodimlar: ofitsiant / kassir / kuryer (har amal — ruxsat bo'yicha) ───────── */
     // manager: yetkazishni boshqa kuryer olgan bo'lsa ham "yetkazildi" deya oladi
-    const actorOf = (st) => ({ id: `tg:${st.id}`, name: st.name || st.firstName || 'Xodim', admin: false, manager: Boolean(st.can?.has('delivery.manage')) });
+    const actorOf = (st) => ({ id: `tg:${st.id}`, name: st.name || st.firstName || 'Xodim', role: st.role || '', admin: false, manager: Boolean(st.can?.has('delivery.manage')) });
 
     if (parts[2] === 'staff') {
       const staff = await requireStaffAccess(request, ['page.ofitsiant', 'page.kassa']);
       const actor = actorOf(staff);
       await touchDevice(request, staff, ip);
+      // ofitsiant faqat o'z stoliga kiradi (kassir va "boshqa stollar" ruxsati borlar — hammasiga)
+      const onlyOwn = !staff.can.has('table.others') && !staff.can.has('page.kassa');
+      const guardTab = (tabId) => (onlyOwn ? assertTabOwner(tabId, actor) : null);
+      const guardOrder = async (orderId) => {
+        if (!onlyOwn) return;
+        const o = await getOrderForStaff(orderId);
+        if (o.tabId) await assertTabOwner(o.tabId, actor);
+      };
       if (route === '/api/staff/orders' && method === 'GET') {
         const all = url.searchParams.get('mode') === 'all';
         const p = await pk(url);
         const [items, stats, calls, print, live] = await Promise.all([
-          listOrdersForStaff(actor.id, { days: url.searchParams.get('days'), mode: all ? '' : 'table', liveOnly: true, p }),
+          listOrdersForStaff(actor.id, { days: url.searchParams.get('days'), mode: all ? '' : 'table', liveOnly: true, p, onlyOwn }),
           staffStats(actor.id, { p }), openCalls(actor.id, { all: staff.can.has('page.kassa'), p }), printInfo(request), pulseInfo()]);
         return json({ items, stats, calls, print, today: tashkentDay(), perms: [...staff.can], pulse: live });
       }
@@ -319,7 +364,10 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       if (route === '/api/staff/print' && method === 'POST') {
         need(staff, 'bill.print');
         rateLimit(`print:${staff.id}`, 20, 60_000);
-        return json(await requestPrint(await readJson(request), actor, { request, staff }));
+        const b = await readJson(request);
+        if (b?.tabId) await guardTab(String(b.tabId));
+        if (b?.orderId) await guardOrder(String(b.orderId));
+        return json(await requestPrint(b, actor, { request, staff }));
       }
       if (route === '/api/staff/print/jobs' && method === 'GET') return json(await stationJobs(request));
       if (parts[3] === 'print' && parts[4] === 'jobs' && parts[5] && method === 'POST') return json(await finishJob(request, parts[5], await readJson(request)));
@@ -327,33 +375,142 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       if (route === '/api/staff/orders/new' && method === 'POST') {
         need(staff, 'order.create');
         rateLimit(`staff-order:${staff.id}`, 60, 60_000);
-        return json(await createStaffOrder(staff, actor, await readJson(request, 100_000)));
+        return json(await createStaffOrder(staff, actor, await readJson(request, 100_000), { onlyOwn }));
       }
-      if (route === '/api/staff/lookup' && method === 'GET') return json({ order: await findTodayByNumber(url.searchParams.get('number')) });
+      // Xodim menyusi: "faqat zalda" taomlar (spirtli ichimlik, sigaret) bilan
+      if (route === '/api/staff/menu' && method === 'GET') {
+        const [{ posError, ...menu }, conf] = await Promise.all([getMenu(), getMenuConfig()]);
+        // hamma taom 1 kg dan (ofitsiant va kassa keyin istagancha o'zgartiradi)
+        return json({ ...menu, items: staffKgItems(menu.items, conf), allKg: allKgOn(conf) });
+      }
+      // kassa tavsiyalari: oxirgi 14 kunda eng ko'p sotilgan taomlar (10 daqiqa keshda)
+      if (route === '/api/staff/menu/top' && method === 'GET') {
+        const day = (n) => new Date(Date.now() + 5 * 3_600_000 - n * 86_400_000).toISOString().slice(0, 10);
+        const items = await cached('staff-menu-top', 10 * 60_000, async () => {
+          const r = await ownerReport({ from: day(14), to: day(0), source: 'site' }).catch(() => ({ products: [] }));
+          return (r.products || []).slice().sort((a, b) => b.qty - a.qty).slice(0, 24).map((x) => ({ id: x.id, name: x.name, qty: x.qty }));
+        });
+        return json({ items });
+      }
+      if (route === '/api/staff/lookup' && method === 'GET') {
+        const order = await findTodayByNumber(url.searchParams.get('number'));
+        if (onlyOwn && order?.tabId) await assertTabOwner(order.tabId, actor);
+        return json({ order });
+      }
       if (route === '/api/staff/tables' && method === 'GET') {
         const p = await pk(url);
         return json(await cached(`staff-tables|${p}`, ttlFor(p, 60_000), () => staffTableMap()));
       }
       if (parts[3] === 'calls' && parts[4] && parts[5] === 'ack' && method === 'POST') return json(await ackCall(parts[4], actor));
-      if (parts[3] === 'tabs' && parts[4] && parts.length === 5 && method === 'GET') return json({ tab: await getTabForStaff(parts[4]) });
+      if (parts[3] === 'tabs' && parts[4] && parts.length === 5 && method === 'GET') {
+        await guardTab(parts[4]);
+        return json({ tab: await getTabForStaff(parts[4]) });
+      }
+      /* — "Amallar" menyusi (ofitsiant va kassa): har amal — o'z ruxsati, ofitsiant faqat o'z stolida — */
+      if (route === '/api/staff/waiters' && method === 'GET') {
+        return json({ items: (await listStaff()).filter((s) => s.role === 'waiter' || s.role === 'cashier').map((s) => ({ id: `tg:${s.id}`, name: s.name || s.phone, role: s.role })) });
+      }
+      if (route === '/api/staff/stop' && method === 'POST') {
+        need(staff, 'menu.stop');
+        rateLimit(`stop:${staff.id}`, 60, 60_000);
+        return json(await staffStop(actor, await readJson(request)));
+      }
+      if (parts[3] === 'tabs' && parts[4] && parts.length === 6 && parts[5] === 'history' && method === 'GET') {
+        await guardTab(parts[4]);
+        return json(await tabHistory(parts[4]));
+      }
+      if (parts[3] === 'tabs' && parts[4] && parts.length === 6 && method === 'POST' && ['move', 'merge', 'split', 'split-table', 'waiter', 'service', 'discount', 'guests', 'type', 'customer', 'note', 'kitchen-note'].includes(parts[5])) {
+        const id = parts[4];
+        await guardTab(id);
+        rateLimit(`tabact:${staff.id}`, 60, 60_000);
+        const b = await readJson(request);
+        const done = (r) => json(r);
+        switch (parts[5]) {
+          case 'move':
+            need(staff, 'tab.move');
+            return done(await moveTabToTable(id, b.tableId, actor));
+          case 'merge':
+            need(staff, 'tab.merge');
+            await guardTab(String(b.sourceId || ''));
+            return done({ tab: await mergeTabs(id, String(b.sourceId || ''), actor) });
+          case 'split':
+            need(staff, 'tab.split');
+            return done(await splitTab(id, actor, b));
+          case 'split-table':
+            need(staff, 'tab.split');
+            need(staff, 'tab.move');
+            return done(await splitToTable(id, actor, b, { onlyOwn }));
+          case 'waiter': {
+            need(staff, 'tab.waiter');
+            const w = (await listStaff()).find((s) => `tg:${s.id}` === String(b.staffId));
+            if (!w) throw new AppError(404, 'Xodim topilmadi.');
+            return done({ tab: await setTabWaiter(id, { id: `tg:${w.id}`, name: w.name || w.phone }, actor) });
+          }
+          case 'service':
+            need(staff, 'tab.service');
+            return done({ tab: await setTabService(id, b.pct, actor) });
+          case 'discount':
+            need(staff, 'tab.discount');
+            return done({ tab: await setTabDiscount(id, b, actor) });
+          case 'guests':
+            need(staff, 'order.create');
+            return done({ tab: await setTabGuests(id, b.guests, actor) });
+          case 'type':
+            need(staff, 'tab.move');
+            return done(await changeTabType(id, actor, b));
+          case 'customer':
+            need(staff, 'order.create');
+            return done({ tab: await setTabCustomer(id, b, actor) });
+          case 'note':
+            need(staff, 'bill.print');
+            return done({ tab: await setTabNote(id, b.text, actor) });
+          case 'kitchen-note':
+            need(staff, 'order.create');
+            rateLimit(`knote:${staff.id}`, 20, 60_000);
+            return json(await kitchenNote(id, b.text, actor));
+          default:
+        }
+      }
       if (parts[3] === 'tabs' && parts[5] === 'close' && method === 'POST') {
         need(staff, 'tab.close');
+        await guardTab(parts[4]);
         return json({ tab: await closeTab(parts[4], actor) });
       }
-      if (parts[3] === 'orders' && parts[4] && parts.length === 5 && method === 'GET') return json({ order: await getOrderForStaff(parts[4]) });
+      if (parts[3] === 'orders' && parts[4] && parts.length === 5 && method === 'GET') {
+        await guardOrder(parts[4]);
+        return json({ order: await getOrderForStaff(parts[4]) });
+      }
+      // Yozilgan chekdan taomni o'chirish (ofitsiant ham): { idx, qty, reason } — oshxonaga "BEKOR", kim/nega hisobotda
+      if (parts[3] === 'orders' && parts[5] === 'void' && method === 'POST') {
+        need(staff, 'order.void');
+        rateLimit(`void:${staff.id}`, 60, 60_000);
+        await guardOrder(parts[4]);
+        return json(await voidOrderItem(parts[4], actor, await readJson(request)));
+      }
+      // Taom sonini / og'irligini to'g'irlash: { idx, qty, reason? }
+      if (parts[3] === 'orders' && parts[5] === 'qty' && method === 'POST') {
+        need(staff, 'order.edit');
+        rateLimit(`qty:${staff.id}`, 60, 60_000);
+        await guardOrder(parts[4]);
+        const b = await readJson(request);
+        return json(await editOrderItem(parts[4], actor, { idx: b.idx, qty: b.qty, amount: b.amount, reason: b.reason }));
+      }
       if (parts[3] === 'orders' && parts[5] === 'accept' && method === 'POST') {
         need(staff, 'order.accept');
         rateLimit(`accept:${staff.id}`, 60, 60_000);
+        await guardOrder(parts[4]);
         const body = await readJson(request);
         return json({ order: await acceptOrder(parts[4], { token: body.token, code: body.code }, actor) });
       }
       if (parts[3] === 'orders' && parts[5] === 'reject' && method === 'POST') {
         need(staff, 'order.accept');
+        await guardOrder(parts[4]);
         return json({ order: await rejectOrder(parts[4], (await readJson(request)).reason, actor) });
       }
       if (parts[3] === 'orders' && parts[5] === 'kitchen' && method === 'POST') {
         need(staff, 'kitchen.reprint');
         rateLimit(`kitchen:${staff.id}`, 20, 60_000);
+        await guardOrder(parts[4]);
         return json(await reprintKitchen(parts[4]));
       }
     }
@@ -393,6 +550,19 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
         const { clickPassReady } = await import('./clickpass.js');
         return json({ items: await kassaMethods(), clickPass: clickPassReady(await getConfig()) });
       }
+      // 👷 Ishchilar xarajati: kim nima oldi (menyudan yoki avans) — ish haqidan ushlanadi
+      if (parts[3] === 'workers' || parts[3] === 'expenses') need(staff, 'staff.expense');
+      if (route === '/api/kassa/workers' && method === 'GET') return json(await listWorkers({ month: url.searchParams.get('month') }));
+      if (route === '/api/kassa/workers' && method === 'POST') return json({ item: await saveWorker('', await readJson(request)) });
+      if (parts[3] === 'workers' && parts[4] && parts[5] === 'expenses' && method === 'GET') {
+        return json(await workerExpenses(decodeURIComponent(parts[4]), { month: url.searchParams.get('month') }));
+      }
+      if (route === '/api/kassa/expenses' && method === 'POST') {
+        rateLimit(`staff-exp:${staff.id}`, 60, 60_000);
+        return json({ item: await addExpense(actor, await readJson(request, 20_000)) });
+      }
+      if (parts[3] === 'expenses' && parts[4] && method === 'DELETE') return json(await deleteExpense(parts[4]));
+
       // ⚙ Kassa sozlamalari: savdo hisoboti va xodimlar ish haqi
       if (route === '/api/kassa/report' && method === 'GET') {
         need(staff, 'reports.view');
@@ -425,14 +595,15 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       if (route === '/api/kassa/shift' && method === 'GET') {
         const full = url.searchParams.get('brief') !== '1' && (staff.can.has('reports.view') || staff.can.has('shift.close') || staff.can.has('shift.cash'));
         // stollar sahifasi har yangilanishda so'raydi — qisqa umumiy kesh
-        const { id, required, brief } = await cached(`shift-brief|${await pk(url)}`, full ? 0 : 120_000, async () => {
+        const { id, required, gate, brief } = await cached(`shift-brief|${await pk(url)}`, full ? 0 : 120_000, async () => {
           const sid = await currentShiftId();
-          return { id: sid, required: Boolean((await getShiftConfig()).required), brief: await shiftBrief(sid) };
+          const sc = await getShiftConfig();
+          return { id: sid, required: sc.required, gate: sc.gate, brief: await shiftBrief(sid) };
         });
         const report = brief && full ? await shiftReport(id) : null;
         let current = brief;
         if (report) current = staff.can.has('reports.view') || staff.can.has('shift.close') ? report : { ...brief, ops: report.ops, cashIn: report.cashIn, cashOut: report.cashOut };
-        return json({ current, required, history: !full || !staff.can.has('reports.view') ? [] : await listShifts(20) });
+        return json({ current, required, gate, history: !full || !staff.can.has('reports.view') ? [] : await listShifts(20) });
       }
       if (route === '/api/kassa/shift/open' && method === 'POST') {
         need(staff, 'shift.open');
@@ -460,7 +631,7 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
         const b = method === 'POST' ? await readJson(request) : {};
         if (parts[5] === 'merge' && method === 'POST') {
           need(staff, 'tab.merge');
-          return json({ tab: await mergeTabs(parts[4], String(b.sourceId || '')) });
+          return json({ tab: await mergeTabs(parts[4], String(b.sourceId || ''), actor) });
         }
         if (parts[5] === 'split' && method === 'POST') {
           need(staff, 'tab.split');
@@ -468,7 +639,7 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
         }
         if (parts[5] === 'service' && method === 'POST') {
           need(staff, 'tab.service');
-          return json({ tab: await setTabService(parts[4], b.pct) });
+          return json({ tab: await setTabService(parts[4], b.pct, actor) });
         }
         if (parts[5] === 'discount' && method === 'POST') {
           need(staff, 'tab.discount');
@@ -483,6 +654,11 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
           rateLimit(`tabcancel:${staff.id}`, 20, 60_000);
           return json(await cancelTab(parts[4], actor, { reason: b.reason }));
         }
+        if (parts[5] === 'reopen' && method === 'POST') {
+          need(staff, 'tab.reopen');
+          rateLimit(`tabreopen:${staff.id}`, 20, 60_000);
+          return json(await reopenTab(parts[4], actor, { reason: b.reason }));
+        }
         if (parts[5] === 'close' && method === 'POST') {
           need(staff, 'tab.pay');
           if (b.payment?.debt) need(staff, 'tab.debt');
@@ -495,7 +671,7 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
           need(staff, 'tab.waiter');
           const w = (await listStaff()).find((s) => `tg:${s.id}` === String(b.staffId));
           if (!w) throw new AppError(404, 'Xodim topilmadi.');
-          return json({ tab: await setTabWaiter(parts[4], { id: `tg:${w.id}`, name: w.name || w.phone }) });
+          return json({ tab: await setTabWaiter(parts[4], { id: `tg:${w.id}`, name: w.name || w.phone }, actor) });
         }
         if (!parts[5] && method === 'GET') return json({ tab: await getTabForStaff(parts[4]) });
       }
@@ -562,13 +738,63 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       if (parts[3] === 'orders' && parts[4] && parts.length === 5 && method === 'GET') return json({ order: await getOrderForStaff(parts[4]) });
     }
 
+    /* ───────── Oshxona oynasi (oshpaz): buyurtmalar, stop-list, texnik kartalar ───────── */
+    if (parts[2] === 'oshxona') {
+      const staff = await requireStaffAccess(request, ['page.oshxona']);
+      const actor = actorOf(staff);
+      await touchDevice(request, staff, ip);
+      if (route === '/api/oshxona/board' && method === 'GET') {
+        const p = await pk(url);
+        const board = await cached(`kitchen-board|${p}`, ttlFor(p, 60_000, 6000), () => kitchenBoard());
+        return json({ ...board, perms: [...staff.can], pulse: await pulseInfo() }, 200, { 'Cache-Control': 'no-store' });
+      }
+      if (parts[3] === 'orders' && parts[4] && parts[5] === 'done' && method === 'POST') {
+        need(staff, 'kitchen.ready');
+        rateLimit(`kdone:${staff.id}`, 120, 60_000);
+        const b = await readJson(request);
+        return json(await markKitchenDone(parts[4], String(b?.station || ''), actor, { undo: b?.undo === true }));
+      }
+      if (parts[3] === 'orders' && parts[4] && parts[5] === 'tick' && method === 'POST') {
+        need(staff, 'kitchen.ready');
+        rateLimit(`ktick:${staff.id}`, 300, 60_000);
+        const b = await readJson(request);
+        return json(await tickKitchenItem(parts[4], b?.idx, b?.on !== false));
+      }
+      if (route === '/api/oshxona/stop' && method === 'GET') {
+        const [menu, stop, cards] = await Promise.all([getMenu(), getKitchenStop(), listTechcards()]);
+        return json({ items: kitchenMenu(menu), stop, cards: cards.map((c) => ({ itemId: c.itemId, lines: c.lines })), mison: (await getConfig()).posMode !== 'own' });
+      }
+      if (route === '/api/oshxona/stop' && method === 'POST') {
+        need(staff, 'menu.stop');
+        rateLimit(`stop:${staff.id}`, 60, 60_000);
+        const b = await readJson(request);
+        if (b?.product) {
+          await setProductStop(String(b.product), b.stopped !== false, actor, b.name);
+          clearMenuMemory();
+          return json({ ok: true, stop: await getKitchenStop() });
+        }
+        return json(await staffStop(actor, { id: b?.id, available: b?.stopped === false, reason: b?.reason }));
+      }
+      if (route === '/api/oshxona/techcards' && method === 'GET') {
+        const [menu, cards] = await Promise.all([getMenu(), listTechcards()]);
+        return json({ items: kitchenMenu(menu), cards, canEdit: staff.can.has('techcard.edit') });
+      }
+      if (parts[3] === 'techcards' && parts[4] && method === 'PUT') {
+        need(staff, 'techcard.edit');
+        return json({ card: await saveTechcard(parts[4], await readJson(request, 50_000), actor) });
+      }
+    }
+
     /* ───────── Ombor (omborchi) ───────── */
     if (parts[2] === 'ombor') {
       const staff = await requireStaffAccess(request, ['page.ombor']);
       const actor = actorOf(staff);
       await touchDevice(request, staff, ip);
       const body = ['POST', 'PUT'].includes(method) ? await readJson(request, 200_000) : null;
-      if (route === '/api/ombor/data' && method === 'GET') return json({ products: await listProducts(), suppliers: await listSuppliers(), units: UNITS, today: stockToday(), perms: [...staff.can] });
+      if (route === '/api/ombor/data' && method === 'GET') {
+        await ensureMenuStock().catch(() => {});
+        return json({ products: await listProducts(), suppliers: await listSuppliers(), units: UNITS, today: stockToday(), perms: [...staff.can] });
+      }
       if (route === '/api/ombor/in' && method === 'POST') {
         need(staff, 'stock.receive');
         return json({ move: await addReceipt(actor, body) });
@@ -583,6 +809,7 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       }
       if (route === '/api/ombor/report' && method === 'GET') {
         needAny(staff, ['stock.count', 'stock.reports']);
+        await ensureMenuStock().catch(() => {});
         return json({ report: await stockReport(url.searchParams.get('day')) });
       }
       if (route === '/api/ombor/count' && method === 'POST') {

@@ -3,6 +3,7 @@ import { el, btn, pageHead, card, textField, selectField, toggleField, imageFiel
 
 const TYPE_LABEL = { builtin: 'Tayyor bo‘lim', text: 'Matn va rasm', gallery: 'Rasmlar galereyasi', banner: 'E’lon banneri' };
 const BUILTIN_HINT = {
+  assistant: 'AI yordamchi bilan suhbat. Groq kaliti ulanmagan bo‘lsa saytda ko‘rinmaydi. Pastki o‘ng burchakdagi “Savol bering” tugmasi doim turadi.',
   news: 'Matni "Yangiliklar" sahifasidan boshqariladi.',
   about: 'Matni "Restoran ma’lumotlari" sahifasidan.',
   contact: 'Telefon va ijtimoiy tarmoqlar "Restoran ma’lumotlari"dan.',
@@ -112,5 +113,5 @@ export async function render(root) {
     paint();
   });
 
-  root.append(pageHead('Bo‘limlar', 'Saytda qaysi bo‘limlar, qaysi tartibda ko‘rinishi.'), page, bar.node);
+  root.append(pageHead('Sayt bo‘limlari', 'Saytda qaysi bo‘limlar, qaysi tartibda ko‘rinishi.'), page, bar.node);
 }

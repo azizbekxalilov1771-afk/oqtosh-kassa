@@ -73,6 +73,7 @@ const CURRENT = () => {
   if (/kassa\.html$/.test(p)) return 'kassa';
   if (/ofitsiant\.html$/.test(p)) return 'ofitsiant';
   if (/ombor\.html$/.test(p)) return 'ombor';
+  if (/oshxona\.html$/.test(p)) return 'oshxona';
   if (/^\/owner\//.test(p)) return 'owner';
   if (p === '/' || p === '/index.html') return 'admin';
   return '';
@@ -142,7 +143,7 @@ async function mountMenu() {
   document.documentElement.append(host);
 
   let update = null;
-  const ICONS = { kassa: '🧾', ofitsiant: '🍽', ombor: '📦', admin: '🛠', owner: '📊' };
+  const ICONS = { kassa: '🧾', ofitsiant: '🍽', oshxona: '🍳', ombor: '📦', admin: '🛠', owner: '📊' };
   const close = () => {
     panel.hidden = true;
     veil.hidden = true;

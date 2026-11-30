@@ -6,6 +6,7 @@ import { str, text, url, image, list, bool, id } from './validate.js';
 // builtin — tayyor bo'limlar; text / gallery / banner — admin ochadigan yangi bo'limlar.
 
 export const BUILTIN = {
+  assistant: 'AI yordamchi',
   news: 'Yangiliklar',
   about: 'Restoran haqida',
   contact: 'Bog‘lanish',
@@ -21,7 +22,12 @@ const ref = (db) => db.collection('settings').doc('layout');
 // Saqlangan ro'yxatda bo'lmagan tayyor bo'limlar oxiriga qo'shiladi
 function complete(sections) {
   const out = Array.isArray(sections) ? [...sections] : [];
-  for (const d of defaults()) if (!out.some((s) => s.type === 'builtin' && s.key === d.key)) out.push(d);
+  for (const d of defaults()) {
+    if (out.some((s) => s.type === 'builtin' && s.key === d.key)) continue;
+    // AI yordamchi keyin qo'shildi — eski saytlarda ham logodan keyin darhol ko'rinsin
+    if (d.key === 'assistant') out.unshift(d);
+    else out.push(d);
+  }
   return out;
 }
 

@@ -116,9 +116,12 @@ export async function saveItem(id, body) {
   const patch = {
     name, category, price: money(body.price), description: str(body.description, 300), weight: str(body.weight, 30),
     image: imageOk(body.image), available: body.available !== false, perKg: Boolean(body.perKg),
+    // faqat zalda (spirtli ichimlik, sigaret): saytda, Telegram'da, QR va yetkazishda ko'rinmaydi
+    staffOnly: Boolean(body.staffOnly),
   };
   if (!patch.weight) delete patch.weight;
   if (!patch.perKg) delete patch.perKg;
+  if (!patch.staffOnly) delete patch.staffOnly;
   let items = [...m.items];
   let item;
   if (!id || id === 'new') {
@@ -130,6 +133,7 @@ export async function saveItem(id, body) {
     item = { ...items[i], ...patch };
     if (!body.weight) delete item.weight;
     if (!body.perKg) delete item.perKg;
+    if (!body.staffOnly) delete item.staffOnly;
     items[i] = item;
   }
   const categories = m.categories.includes(category) ? m.categories : [...m.categories, category];
@@ -159,6 +163,7 @@ export async function deleteItem(id) {
 
 export async function setAvailable(id, available) {
   const m = await needMenu();
+  if (!m.items.some((x) => x.id === id)) throw new AppError(404, 'Taom topilmadi. Menyuni yangilang.');
   const items = m.items.map((x) => (x.id === id ? { ...x, available: Boolean(available) } : x));
   await saveMenu({ ...m, items });
   return { ok: true };

@@ -44,7 +44,7 @@ export async function render(root) {
       status(o.integrations.telegram, 'Telegram bot', 'Ulangan', 'Token yoki chat ID yo‘q', '#/kalitlar')),
     el('div', { className: 'grid-3 gap-lg' },
       card('Menyu', 'Narxlar Mison POS’dan olinadi va saytda avtomatik yangilanadi.', menuInfo, refresh),
-      card('Buyurtmalar', o.loginReady ? '' : 'Telegram bot ulanmagan — mijozlar buyurtma bera olmaydi.',
+      card('Buyurtmalar', o.loginReady ? '' : 'SMS (Eskiz) ulanmagan — mijozlar saytga kira olmaydi: Kalitlar → “SMS orqali kirish”.',
         el('p', { className: 'big-number', textContent: o.pendingOrders ?? '—' }),
         el('p', { className: 'muted', textContent: `ta buyurtma ofitsiantni kutmoqda · mijozlar: ${o.customers ?? '—'}` }),
         el('a', { className: 'btn btn-ghost', href: '#/buyurtmalar', textContent: 'Buyurtmalarni ko‘rish' })),
@@ -59,5 +59,34 @@ export async function render(root) {
         el('li', {}, el('a', { href: '#/manzillar', textContent: 'Manzillar' }), ' — filiallar va ularning xaritadagi joyi.'),
         el('li', {}, el('a', { href: '#/yangiliklar', textContent: 'Yangiliklar' }), ' va ', el('a', { href: '#/bolimlar', textContent: 'Bo‘limlar' }), ' — saytda nima va qaysi tartibda ko‘rinishi.'),
         el('li', {}, el('a', { href: '#/xodimlar', textContent: 'Xodimlar' }), ' — ofitsiantlarni qo‘shing, ular mijozlar buyurtmasini QR orqali qabul qiladi.'))),
+    launchResetCard(),
   );
+}
+
+// Ishni noldan boshlash: sinovdan keyin, haqiqiy ochilishdan oldin kunlik savdo/hisob ma'lumotini tozalaydi.
+// Sozlamalar (menyu, narxlar, xodimlar, stollar, ta'minotchilar, mijozlar, kalitlar) saqlanadi.
+function launchResetCard() {
+  const confirmInput = el('input', { type: 'text', placeholder: 'NOLDAN', autocomplete: 'off', spellcheck: false, maxLength: 12, className: 'reset-confirm' });
+  const out = el('p', { className: 'muted small' });
+  const run = btn('Hammasini noldan boshlash', (e) => busy(e.currentTarget, 'Tozalanmoqda…', async () => {
+    if (confirmInput.value.trim() !== 'NOLDAN') {
+      toast('Tasdiqlash uchun katta harflarda NOLDAN deb yozing.', 'error');
+      return;
+    }
+    if (!window.confirm('Ishni noldan boshlaysizmi? Barcha test buyurtmalari, hisoblar, smenalar, ombor harakatlari va xarajatlar o‘chiriladi. Menyu, narxlar, xodimlar, stollar va ta’minotchilar saqlanadi. Bu amalni ortga qaytarib bo‘lmaydi.')) return;
+    try {
+      const r = await api('/launch-reset', { method: 'POST', body: { confirm: 'NOLDAN' } });
+      confirmInput.value = '';
+      out.textContent = `Tozalandi: ${r.total} ta yozuv o‘chirildi. Dashboard va hisobotlar endi noldan.`;
+      toast('Tayyor — ishni noldan boshlashingiz mumkin.', 'ok');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }), 'btn-danger');
+  return card('⚠️ Ishni noldan boshlash (ochilishdan oldin)',
+    'Sinov paytidagi barcha savdo-hisob ma’lumotini o‘chiradi: buyurtmalar, stol hisoblari, smenalar, ombor kirim va sanoqlari, ishchi xarajatlari, qarzlar, shikoyatlar. Menyu, narxlar, xodimlar, stollar, ta’minotchilar, ombor mahsulotlari va mijozlar saqlanadi. Dashboard va hisobotlar nolga tushadi.',
+    el('div', { className: 'reset-row' },
+      el('label', { className: 'reset-label' }, el('span', { textContent: 'Tasdiqlash uchun ' }), el('b', { textContent: 'NOLDAN' }), el('span', { textContent: ' deb yozing:' }), confirmInput),
+      run),
+    out);
 }

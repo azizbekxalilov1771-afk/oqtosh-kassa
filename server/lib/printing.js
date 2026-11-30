@@ -2,7 +2,7 @@ import { AppError } from './env.js';
 import { getDb } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
 import { getRestaurantInfo } from './info.js';
-import { getTabForStaff } from './tabs.js';
+import { getTabForStaff, addTabLog } from './tabs.js';
 import { getOrderForStaff } from './orders.js';
 import { str } from './validate.js';
 import { noteStationIp } from './workplace.js';
@@ -10,6 +10,9 @@ import { kassaPrinter, getKitchen } from './kitchen.js';
 import { queueBill } from './agent.js';
 import { ringInfo, ring } from './doorbell.js';
 import { billFmt } from './receipt-settings.js';
+import { text } from './validate.js';
+import { env } from './env.js';
+import { getTables, publicTables } from './tables.js';
 
 // Qurilmalar va chek printeri.
 //  devices/{id}    — xodimlar kirgan brauzerlar (telefon, planshet, kompyuter). ID brauzerda saqlanadi
@@ -165,10 +168,18 @@ export async function requestPrint(body, actor, { request, staff } = {}) {
 async function requestPrintJob(db, body, actor) {
   if (body?.tabId) {
     const tab = await getTabForStaff(String(body.tabId));
+    // yopilgan chek — to'lov chekining nusxasi (hisob cheki emas)
+    if (tab.status === 'closed') {
+      if (tab.cancelled || !tab.payment) throw new AppError(409, 'Bu chek to‘lovsiz yopilgan — chiqadigan to‘lov cheki yo‘q.');
+      const job = await createJob(db, 'paid', { ...tab, copy: true }, actor);
+      await addTabLog(tab.id, actor, 'print', `To‘lov cheki nusxasi chiqarildi · ${tab.total || 0} so‘m`);
+      return job;
+    }
     if (!tab.rounds.some((o) => o.status === 'qabul')) throw new AppError(409, 'Hisobda qabul qilingan buyurtma yo‘q — chekka chiqadigan narsa yo‘q.');
     const job = await createJob(db, 'tab', tab, actor);
     // stollar sahifasida "chek chiqqan" rangi uchun
     await db.collection('tabs').doc(tab.id).update({ billPrintedAtMs: Date.now(), billPrintedByName: actor.name || '' }).catch(() => {});
+    await addTabLog(tab.id, actor, 'print', `Hisob cheki chiqarildi · ${tab.total || 0} so‘m`);
     return job;
   }
   if (body?.orderId) {
@@ -225,7 +236,7 @@ export async function finishJob(request, jobId, body) {
 
 /* ───────── Admin: Qurilmalar ───────── */
 
-const KIND_LABEL = { tab: 'Stol hisobi', order: 'Buyurtma', test: 'Sinov cheki', paid: 'To‘lov cheki', paidorder: 'To‘lov cheki (yetkazish)', shift: 'Smena hisoboti' };
+const KIND_LABEL = { tab: 'Stol hisobi', order: 'Buyurtma', test: 'Sinov cheki', paid: 'To‘lov cheki', paidorder: 'To‘lov cheki (yetkazish)', shift: 'Smena hisoboti', qr: 'QR kod' };
 
 export async function listDevicesForAdmin() {
   const db = await needDb();
@@ -243,7 +254,7 @@ export async function listDevicesForAdmin() {
   await Promise.all(old.slice(0, 40).map((j) => db.collection('print_jobs').doc(j.id).delete().catch(() => {})));
   const recent = jobs.filter((j) => now - j.createdAtMs <= 3 * 86_400_000).slice(0, 12).map((j) => ({
     id: j.id, kind: KIND_LABEL[j.kind] || j.kind,
-    title: j.kind === 'tab' || j.kind === 'paid' ? j.data?.tableLabel : j.kind === 'order' || j.kind === 'paidorder' ? `#${j.data?.number}` : j.kind === 'shift' ? `Smena #${j.data?.number}` : '',
+    title: j.kind === 'qr' ? j.data?.label : j.kind === 'tab' || j.kind === 'paid' ? j.data?.tableLabel : j.kind === 'order' || j.kind === 'paidorder' ? `#${j.data?.number}` : j.kind === 'shift' ? `Smena #${j.data?.number}` : '',
     byName: j.byName || '', createdAt: new Date(j.createdAtMs).toISOString(),
     status: j.status === 'new' && j.expiresAtMs <= now ? 'expired' : j.status, error: j.error || '',
   }));
@@ -298,4 +309,46 @@ export async function testPrint(adminEmail) {
   const printing = await getPrinting();
   const station = await stationInfo(db, printing);
   return createJob(db, 'test', { deviceName: station?.name || '', printerName: 'Kassa printeri' }, { id: `admin:${adminEmail}`, name: 'Admin' });
+}
+
+/* ───────── Stol QR kodlari — kassa printeridan, har bir stol alohida chek ─────────
+   Tepada stol raqami (va zal), o'rtada katta QR (stol buyurtma sahifasi), pastda admin yozgan yozuv.
+   Sayt QR kodi: tepada restoran nomi, o'rtada buyurtma sahifasi QR'i, pastda yozuv. */
+const QR_DEFAULT = { text: 'Skanerlang va buyurtma bering', siteText: 'Telefondan buyurtma bering' };
+export async function getQrPrint() {
+  // stolga onlayn buyurtma o'chiq bo'lsa, stol QR kodi menyuni ochadi — yozuv ham shunga mos
+  const table = (await getRestaurantInfo()).tableOrdering === true;
+  return { ...QR_DEFAULT, ...(table ? {} : { text: 'Skanerlang — menyu bilan tanishing' }), ...(await readSetting('qrprint', {})) };
+}
+// body: { tableIds: [...], site: true|false, text, siteText }
+export async function printTableQr(body, actor) {
+  const db = await needDb();
+  const base = env('PUBLIC_SITE_URL').replace(/\/+$/, '');
+  if (!/^https?:\/\//.test(base)) throw new AppError(409, 'Sayt manzili sozlanmagan (PUBLIC_SITE_URL) — QR kod qaysi manzilga olib borishini bilmaymiz.');
+  const saved = await getQrPrint();
+  const next = {
+    text: body?.text !== undefined ? text(body.text, 200) : saved.text,
+    siteText: body?.siteText !== undefined ? text(body.siteText, 200) : saved.siteText,
+  };
+  if (next.text !== saved.text || next.siteText !== saved.siteText) await writeSetting('qrprint', next);
+  const jobs = [];
+  if (body?.site) jobs.push({ hall: '', label: (await brandOf()).name, url: `${base}/buyurtma.html`, text: next.siteText });
+  const ids = Array.isArray(body?.tableIds) ? new Set(body.tableIds.slice(0, 500).map((x) => str(x, 60))) : new Set();
+  if (ids.size) {
+    const { halls } = publicTables(await getTables());
+    const many = halls.length > 1;
+    for (const h of halls) {
+      for (const x of h.tables) {
+        if (!ids.has(String(x.id))) continue;
+        // tepada: zal nomi (bir nechta zal bo'lsa, kichik) va stol raqami (katta)
+        const name = String(x.name || '').trim();
+        const label = name ? (/^\d+$/.test(name) ? `Stol ${name}` : name) : x.label || '';
+        jobs.push({ hall: many ? h.name : '', label, url: `${base}/buyurtma.html?stol_id=${encodeURIComponent(x.id)}`, text: next.text });
+      }
+    }
+  }
+  if (!jobs.length) throw new AppError(400, 'Qaysi QR kod chiqarilishini tanlang.');
+  let station = null;
+  for (const d of jobs) station = (await createJob(db, 'qr', d, actor)).station;
+  return { count: jobs.length, station, ...next };
 }

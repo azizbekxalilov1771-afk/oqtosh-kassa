@@ -13,6 +13,11 @@ export const defaultRestaurant = {
   orderUrl: '',
   orderingEnabled: true, // onlayn buyurtma (Telegram orqali kirish → savat → QR → ofitsiant)
   orderingNote: '', // buyurtma sahifasida ko'rinadigan eslatma
+  // Mijozning o'zi saytdan (stol QR orqali) stolga buyurtma berishi. O'chiq: saytda faqat yetkazib berish,
+  // restoranda buyurtmani faqat ofitsiant yozadi; stol QR kodi menyuni ko'rsatadi.
+  tableOrdering: false,
+  // Saytdan yetkazib berishga buyurtma. Ikkalasi o'chiq — saytda buyurtma tugmalari umuman yo'q: faqat menyu va shikoyat.
+  deliveryOrdering: false,
 
   about: '', // Restoran haqida 2–4 gap: tarixi, oshxonasi, nimasi bilan mashhur
   phone: '', // Asosiy telefon: +998 90 123 45 67

@@ -27,7 +27,8 @@
       <button type="button" class="tile" data-open="kassa" data-main><span class="ico" aria-hidden="true">🧾</span><b>Kassa</b><small>stollar, hisob, to‘lov, smena · F1</small></button>
       <button type="button" class="tile" data-open="ofitsiant"><span class="ico" aria-hidden="true">🍽</span><b>Ofitsiant</b><small>PIN bilan kirish · F2</small></button>
       <button type="button" class="tile" data-open="admin" data-main><span class="ico" aria-hidden="true">🛠</span><b>Admin panel</b><small>menyu, xodimlar, ruxsatlar, ombor · F3</small></button>
-      <button type="button" class="tile" data-open="owner" data-main><span class="ico" aria-hidden="true">📊</span><b>Owner</b><small>savdo, smenalar, ombor · F4</small></button>
+      <button type="button" class="tile" data-open="owner" data-main><span class="ico" aria-hidden="true">📊</span><b>Direktor</b><small>savdo, xarajatlar, ombor · F4</small></button>
+      <button type="button" class="tile" data-open="oshxona"><span class="ico" aria-hidden="true">🍳</span><b>Oshxona</b><small>buyurtmalar, stop-list, texnik kartalar</small></button>
     </section>
 
     <section class="card server" id="srv" aria-labelledby="srv-title">
@@ -147,11 +148,15 @@
           <small class="muted">“Qurilmalar va printer” bo‘limidagi oddiy (HTML) cheklar shu printerdan oynasiz chiqadi.</small>
         </label>
         <label>Dastur ochilganda
-          <select name="startWith"><option value="home">Shu bosh oyna</option><option value="kassa">Kassa</option><option value="ofitsiant">Ofitsiant</option></select>
+          <select name="startWith"><option value="home">Shu bosh oyna</option><option value="kassa">Kassa</option><option value="ofitsiant">Ofitsiant</option><option value="oshxona">Oshxona (oshxonadagi kompyuter)</option></select>
         </label>
         <label>Ekran klaviaturasi (sensorli ekran uchun)
           <select name="osk"><option value="auto">Barmoq bilan bosilganda chiqsin</option><option value="on">Doim chiqsin (sichqoncha bilan ham)</option><option value="off">O‘chiq</option></select>
           <small class="muted">Matn yoki raqam maydoniga bosilganda pastda dasturning o‘z klaviaturasi chiqadi: lotin, kirill, raqamlar.</small>
+        </label>
+        <label>Videokarta tezlatishi (GPU)
+          <select name="gpu"><option value="auto">Avto (muammo bo‘lsa o‘zi o‘chadi)</option><option value="off">O‘chiq — ekran qora bo‘lib qolsa</option><option value="on">Doim yoqilgan</option></select>
+          <small class="muted" id="gpu-note">Oyna vaqti-vaqti bilan qora bo‘lib qolsa — “O‘chiq”ni tanlang va dasturni qayta oching.</small>
         </label>
         <label class="check"><input type="checkbox" name="autostart"> Kompyuter yoqilganda dastur o‘zi ochilsin (printerlar ham shu bilan ishlaydi — alohida cmd oynasi kerak emas)</label>
         <label class="check"><input type="checkbox" name="fullscreen"> Oynalar to‘liq ekranda ochilsin (F11 — chiqish)</label>

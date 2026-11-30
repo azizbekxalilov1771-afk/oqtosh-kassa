@@ -25,8 +25,16 @@ async function needDb() {
   return db;
 }
 
-export const getShiftConfig = () => readSetting('shift', { required: false });
-export const saveShiftConfig = (b) => writeSetting('shift', { required: Boolean(b?.required) });
+// gate — kassa sahifasi smena ochilmaguncha ishlamaydi (kassir avval smenani ochadi). Standart: yoqilgan.
+export const getShiftConfig = async () => {
+  const c = await readSetting('shift', {});
+  return { required: Boolean(c.required), gate: c.gate !== false };
+};
+export const saveShiftConfig = async (b) => {
+  const cur = await getShiftConfig();
+  await writeSetting('shift', { required: b?.required === undefined ? cur.required : Boolean(b.required), gate: b?.gate === undefined ? cur.gate : b.gate !== false });
+  return getShiftConfig();
+};
 
 const money = (v, what = 'Summa') => {
   const n = Math.round(Number(String(v ?? '').replace(/\s/g, '')));
@@ -185,7 +193,7 @@ export async function shiftReport(id) {
   const tabIds = new Set(tabs.map((t) => t.id));
   const sold = new Map();
   for (const o of [...orders.filter((x) => x.status === 'qabul' && tabIds.has(x.tabId)), ...paidOrders]) {
-    for (const i of liveItems(o.items)) add(sold, i.name, (c) => ({ count: c.count + (i.unit === 'kg' ? 1 : i.qty), sum: c.sum + (i.sum || 0) }));
+    for (const i of liveItems(o.items)) add(sold, i.name, (c) => ({ count: Math.round((c.count + (i.unit === 'kg' && !i.kgAll ? 1 : i.qty)) * 1000) / 1000, sum: c.sum + (i.sum || 0) }));
   }
   const inWindow = (ms) => ms >= from && ms <= to;
   const cancelled = orders.filter((o) => o.status === 'bekor' && o.cancelledById && inWindow(o.cancelledAtMs || 0));

@@ -8,18 +8,19 @@ const PAGES = {
   restoran: { title: 'Restoran ma’lumotlari', load: () => import('./pages/restaurant.js') },
   manzillar: { title: 'Manzillar', load: () => import('./pages/locations.js') },
   yangiliklar: { title: 'Yangiliklar', load: () => import('./pages/news.js') },
-  bolimlar: { title: 'Bo‘limlar', load: () => import('./pages/sections.js') },
+  bolimlar: { title: 'Sayt bo‘limlari', load: () => import('./pages/sections.js') },
   buyurtmalar: { title: 'Buyurtmalar', load: () => import('./pages/orders.js') },
   stollar: { title: 'Stollar', load: () => import('./pages/tables.js') },
-  menyu: { title: 'Menyu', load: () => import('./pages/menu.js') },
+  menyu: { title: 'Kg bilan sotiladigan taomlar', load: () => import('./pages/menu.js') },
   mehmonlar: { title: 'Mehmonlar', load: () => import('./pages/guests.js') },
   qurilmalar: { title: 'Qurilmalar', load: () => import('./pages/devices.js') },
   tayyorlash: { title: 'Tayyorlash joylari', load: () => import('./pages/kitchen.js') },
   chek: { title: 'Chek ko‘rinishi', load: () => import('./pages/receipt.js') },
-  owner: { title: 'Owner kirishi', load: () => import('./pages/owners.js') },
-  'stol-menyu': { title: 'Stol menyusi', load: () => import('./pages/printmenu.js') },
+  owner: { title: 'Direktor va adminlar', load: () => import('./pages/owners.js') },
+  'stol-menyu': { title: 'Menyu dizayni', load: () => import('./pages/printmenu.js') },
   misonsiz: { title: 'Misonsiz ishlash', load: () => import('./pages/misonsiz.js') },
   'menyu-tahrir': { title: 'Menyu tahriri', load: () => import('./pages/ownmenu.js') },
+  texkarta: { title: 'Texnik kartalar', load: () => import('./pages/techcards.js') },
   yetkazish: { title: 'Yetkazib berish', load: () => import('./pages/delivery.js') },
   xodimlar: { title: 'Xodimlar va ruxsatlar', load: () => import('./pages/staff.js') },
   tolovlar: { title: 'To‘lovlar', load: () => import('./pages/payments.js') },
@@ -271,6 +272,7 @@ function closeNav() {
 }
 navBtn.addEventListener('click', () => setNav(mobileNav() ? !screens.app.classList.contains('nav-open') : screens.app.classList.contains('nav-collapsed')));
 scrim.addEventListener('click', () => setNav(false));
+$('#nav-close').addEventListener('click', () => setNav(false));
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && screens.app.classList.contains('nav-open')) setNav(false);
 });
@@ -297,10 +299,24 @@ async function enter() {
   const siteLink = $('#open-site');
   siteLink.hidden = !ctx.me.publicSiteUrl;
   if (ctx.me.publicSiteUrl) siteLink.href = ctx.me.publicSiteUrl;
-  // egasi (owner) — faqat hisobotlar; admin — hamma bo'limlar
+  // direktor (owner) — faqat hisobotlar; super admin — hamma bo'limlar; yordamchi admin — super admin ochib bergan bo'limlar
   const owner = ctx.me.role === 'owner';
   document.body.classList.toggle('is-owner', owner);
   for (const a of $$('.side-nav [data-page], .side-nav .nav-group')) a.hidden = owner ? a.dataset.page !== 'hisobot' : a.dataset.owner !== undefined;
+  if (ctx.me.role === 'admin') {
+    for (const a of $$('.side-nav a[data-page]')) a.hidden = !pageAllowed(a.dataset.page);
+    // bo'sh guruh sarlavhalari yashiriladi
+    for (const g of $$('.side-nav .nav-group')) {
+      let n = g.nextElementSibling;
+      let any = false;
+      while (n && !n.classList.contains('nav-group')) {
+        if (n.matches('a[data-page]') && !n.hidden) any = true;
+        n = n.nextElementSibling;
+      }
+      g.hidden = !any;
+    }
+    if (ctx.me.name) $('#me-email').textContent = `${ctx.me.name} · admin`;
+  }
   paintPinButton();
   show('app');
   route();
@@ -312,6 +328,9 @@ async function enter() {
   $('#pin-offer').hidden = hasPinSession() || Boolean(pinDevice()) || Date.now() - later < 7 * 86_400_000;
 }
 
+// yordamchi admin: Bosh panel doim, qolgani — super admin ochgan bo'limlar
+const pageAllowed = (p) => ctx.me?.role !== 'admin' || p === '' || (ctx.me.pages || []).includes(p);
+
 /* ───────── Sahifalar ───────── */
 const key = () => location.hash.replace(/^#\/?/, '').split('?')[0];
 let lastKey = null;
@@ -320,7 +339,12 @@ async function route() {
   if (screens.app.hidden) return;
   let k = PAGES[key()] ? key() : '';
   if (ctx.me?.role === 'owner' && k !== 'hisobot') k = 'hisobot';
-  if (ctx.me?.role !== 'owner' && k === 'hisobot') k = '';
+  else if (ctx.me?.role === 'admin') {
+    if (!pageAllowed(k)) {
+      k = '';
+      history.replaceState(null, '', '#/');
+    }
+  } else if (ctx.me?.role !== 'owner' && k === 'hisobot') k = '';
   if (window.__adminDirty && lastKey !== null && k !== lastKey) {
     if (!confirm('Saqlanmagan o‘zgarishlar bor. Baribir chiqib ketasizmi?')) {
       history.replaceState(null, '', `#/${lastKey}`);
@@ -335,6 +359,7 @@ async function route() {
   }
   document.title = `${PAGES[k].title} — Admin panel`;
   const root = $('#page');
+  root.dataset.page = k || 'bosh'; // keng sahifalar (menyu dizayni) uchun
   root.replaceChildren(el('p', { className: 'muted loading', textContent: 'Yuklanmoqda…' }));
   window.scrollTo(0, 0);
   try {

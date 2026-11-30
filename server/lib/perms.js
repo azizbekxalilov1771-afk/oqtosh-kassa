@@ -15,13 +15,21 @@ export const PERMS = [
     ['page.kassa', 'Kassa sahifasi'],
     ['page.kuryer', 'Kuryer sahifasi'],
     ['page.ombor', 'Ombor sahifasi'],
+    ['page.oshxona', 'Oshxona oynasi (buyurtmalar, stop-list, texnik kartalar)'],
   ] },
   { group: 'Buyurtmalar', items: [
     ['order.create', 'Buyurtma kiritish (stol, saboy)'],
     ['order.accept', 'Mijoz buyurtmasini qabul qilish / rad etish'],
+    ['order.edit', 'Taom sonini yoki og‘irligini to‘g‘rilash (1 dona / 1 kg yozilgandan keyin)'],
+    ['table.others', 'Boshqa ofitsiant stoliga kirish (ko‘rish, buyurtma qo‘shish)'],
     ['order.void', 'Taomni hisobdan olib tashlash'],
     ['order.cancel', 'Buyurtmani butunlay bekor qilish (Mison’dan ham)'],
     ['kitchen.reprint', 'Oshxona chekini qayta chiqarish'],
+    ['menu.stop', 'Stop-list: taomni “tugadi” deb belgilash (hamma ko‘radi)'],
+  ] },
+  { group: 'Oshxona', items: [
+    ['kitchen.ready', 'Oshxona: buyurtmani “tayyor” deb belgilash'],
+    ['techcard.edit', 'Texnik kartani tahrirlash (tarkib, vaqt)'],
   ] },
   { group: 'Stol hisobi', items: [
     ['bill.print', 'Hisob chekini chiqarish'],
@@ -30,6 +38,7 @@ export const PERMS = [
     ['tab.debt', 'Qarzga yozish (nasiya)'],
     ['debt.collect', 'Qarzdorlar ro‘yxati va qarz to‘lovini olish'],
     ['tab.cancel', 'Butun chekni o‘chirish (stoldagi hamma buyurtma)'],
+    ['tab.reopen', 'Yopilgan yoki o‘chirilgan hisobni qayta ochish (xato yopilganda)'],
     ['tab.discount', 'Chegirma berish'],
     ['tab.service', 'Xizmat foizini o‘zgartirish'],
     ['tab.move', 'Stolni boshqa stolga ko‘chirish'],
@@ -45,6 +54,7 @@ export const PERMS = [
     ['reports.view', 'Smena hisobotini ko‘rish (X-hisobot)'],
     ['wages.view', 'Xodimlar ish haqi hisobini ko‘rish'],
     ['wages.manage', 'Ish haqi stavkalarini o‘zgartirish'],
+    ['staff.expense', 'Ishchilar xarajatini yozish (ovqat, sigaret, avans — ish haqidan ushlanadi)'],
   ] },
   { group: 'Yetkazib berish', items: [
     ['delivery.manage', 'Yetkazishlarni boshqarish (kassada)'],
@@ -62,10 +72,14 @@ export const PERM_KEYS = PERMS.flatMap((g) => g.items.map(([k]) => k));
 export const PERM_LABEL = Object.fromEntries(PERMS.flatMap((g) => g.items));
 
 export const ROLE_DEFAULTS = {
-  waiter: ['page.ofitsiant', 'order.create', 'order.accept', 'kitchen.reprint', 'bill.print', 'tab.close'],
-  cashier: PERM_KEYS.filter((k) => k !== 'page.ombor' && !k.startsWith('stock.') && k !== 'wages.manage'),
+  // ofitsiantning "Amallar" menyusi: stol ko'chirish, birlashtirish, bo'lish, ofitsiantga o'tkazish, stop-list.
+  // Pulga oid (chegirma, xizmat foizi) — standart o'chiq; admin xohlasa yoqadi
+  waiter: ['page.ofitsiant', 'order.create', 'order.accept', 'order.edit', 'kitchen.reprint', 'bill.print', 'tab.close', 'tab.move', 'tab.merge', 'tab.split', 'tab.waiter', 'menu.stop', 'order.void'],
+  cashier: PERM_KEYS.filter((k) => !['page.ombor', 'page.oshxona', 'kitchen.ready', 'techcard.edit', 'wages.manage'].includes(k) && !k.startsWith('stock.')),
   courier: ['page.kuryer', 'delivery.take'],
   storekeeper: ['page.ombor', 'stock.receive', 'stock.count', 'stock.suppliers', 'stock.products', 'stock.reports'],
+  // oshpaz: oshxona oynasi — buyurtmalar (vaqtida tayyor), stop-list, texnik kartalar
+  cook: ['page.oshxona', 'kitchen.ready', 'menu.stop'],
 };
 
 // lavozimning to'liq xaritasi: { key: true|false } (saqlanmagan kalitlar — standartdan)
@@ -75,8 +89,22 @@ function roleMap(stored, role) {
   return Object.fromEntries(PERM_KEYS.map((k) => [k, typeof own[k] === 'boolean' ? own[k] : def.has(k)]));
 }
 
+// Bir martalik: admin lavozim ruxsatlarini oldin saqlagan bo'lsa ham ofitsiantlarga "Amallar" menyusi ochiladi
+const WAITER_ACTIONS_V = 3; // 2 — "Amallar" menyusi, 3 — ofitsiant yozilgan chekdan taomni o'chira oladi
+let migrated = false;
+async function migrateWaiterActions(s) {
+  if (migrated || (s.version || 0) >= WAITER_ACTIONS_V) return s;
+  migrated = true;
+  if (!s.roles?.waiter) return s;
+  const v = s.version || 0;
+  const add = { ...(v < 2 ? { 'tab.move': true, 'tab.merge': true, 'tab.split': true, 'tab.waiter': true, 'menu.stop': true } : {}), ...(v < 3 ? { 'order.void': true } : {}) };
+  const next = { ...s, version: WAITER_ACTIONS_V, roles: { ...s.roles, waiter: { ...s.roles.waiter, ...add } } };
+  await writeSetting('permissions', next).catch(() => {});
+  return next;
+}
+
 export async function getRolePerms() {
-  const s = await readSetting('permissions', {});
+  const s = await migrateWaiterActions(await readSetting('permissions', {}));
   return Object.fromEntries(STAFF_ROLES.map((r) => [r, roleMap(s.roles, r)]));
 }
 
@@ -96,7 +124,7 @@ export async function saveRolePerms(body) {
   for (const r of STAFF_ROLES) if (body?.roles?.[r]) roles[r] = { ...roleMap(cur.roles, r), ...cleanMap(body.roles[r]) };
   // kassir kassaga kira olmay qolsa — hech kim smena yopa olmaydi; eng kamida bitta lavozimda kassa sahifasi qolsin
   if (!STAFF_ROLES.some((r) => roleMap(roles, r)['page.kassa'])) throw new AppError(400, 'Kamida bitta lavozimda “Kassa sahifasi” yoqilgan bo‘lsin.');
-  await writeSetting('permissions', { roles });
+  await writeSetting('permissions', { roles, version: WAITER_ACTIONS_V });
   return getRolePerms();
 }
 

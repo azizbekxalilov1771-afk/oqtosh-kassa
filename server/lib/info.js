@@ -52,6 +52,8 @@ export function sanitizeRestaurant(b) {
     orderLabel: str(b.orderLabel, 40),
     orderingEnabled: typeof b.orderingEnabled === 'boolean' ? b.orderingEnabled : true,
     orderingNote: text(b.orderingNote, 300),
+    tableOrdering: b.tableOrdering === true,
+    deliveryOrdering: b.deliveryOrdering === true,
     orderUrl: url(b.orderUrl, { label: 'Buyurtma havolasi' }),
     about: text(b.about, 3000),
     phone: str(b.phone, 30),

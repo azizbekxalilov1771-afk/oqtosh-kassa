@@ -108,6 +108,8 @@ async function init() {
   f.autostart.checked = Boolean(st.settings.autostart);
   f.fullscreen.checked = st.settings.fullscreen !== false;
   f.osk.value = st.settings.osk || 'auto';
+  f.gpu.value = st.settings.gpu || 'auto';
+  if (st.settings.gpuAutoOff && (st.settings.gpu || 'auto') === 'auto') $('#gpu-note').textContent = 'Videokarta muammosi sezildi — tezlatish o‘zi o‘chirilgan (qora ekran bo‘lmasligi uchun).';
   f.htmlPrinter.replaceChildren(el('option', { value: '' }, 'Windows’dagi asosiy printer'), ...st.printers.map((p) => el('option', { value: p.name }, `${p.name}${p.isDefault ? ' (asosiy)' : ''}`)));
   f.htmlPrinter.value = st.settings.htmlPrinter || '';
   paintServer(st.server);
@@ -167,7 +169,8 @@ $('#settings').addEventListener('submit', async (e) => {
   const err = $('#set-err');
   err.hidden = true;
   try {
-    await OqDesktop.setSettings({ site: f.site.value, admin: f.admin.value, htmlPrinter: f.htmlPrinter.value, startWith: f.startWith.value, autostart: f.autostart.checked, fullscreen: f.fullscreen.checked, osk: f.osk.value });
+    const r = await OqDesktop.setSettings({ site: f.site.value, admin: f.admin.value, htmlPrinter: f.htmlPrinter.value, startWith: f.startWith.value, autostart: f.autostart.checked, fullscreen: f.fullscreen.checked, osk: f.osk.value, gpu: f.gpu.value });
+    if (r?.restartNeeded) $('#gpu-note').textContent = 'Saqlandi. Videokarta sozlamasi dastur qayta ochilganda ishlaydi (tray belgisi → Chiqish, keyin qayta oching).';
     $('#saved').hidden = false;
     setTimeout(() => ($('#saved').hidden = true), 2500);
   } catch (x) {

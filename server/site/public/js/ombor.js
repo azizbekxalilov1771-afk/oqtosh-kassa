@@ -16,6 +16,25 @@ const q = (n) => (n === null || n === undefined ? '—' : String(Math.round(n * 
 const unitL = (p, u) => (p.units || []).find((x) => x.unit === u)?.label || u;
 const base = (p) => p.unitLabel || p.unit;
 
+// Qidiruv: kirill/lotin farqsiz ("sochnaya" ham "Сочная Долина"ni topadi), katta-kichik harf, apostrof, 0.5/0,5 farqsiz;
+// bir nechta so'z — hammasi bo'lsin ("cola 1,5")
+const CYR = { а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ё: 'yo', ж: 'j', з: 'z', и: 'i', й: 'y', к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u', ф: 'f', х: 'x', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'sh', ъ: '', ы: 'i', ь: '', э: 'e', ю: 'yu', я: 'ya', ў: 'o', қ: 'q', ғ: 'g', ҳ: 'h' };
+const fold = (v) => String(v || '').toLowerCase().replace(/[‘’ʻʼ`']/g, '').replace(/[а-яёўқғҳ]/g, (c) => CYR[c] ?? c).replace(/(\d)\.(\d)/g, '$1,$2').replace(/\s+/g, ' ').trim();
+const matches = (text, query) => {
+  const t = fold(text);
+  return fold(query).split(' ').filter(Boolean).every((w) => t.includes(w));
+};
+const supName = (id) => data.suppliers.find((x) => x.id === id)?.name || '';
+const searchText = (p) => `${p.name} ${p.category || ''} ${supName(p.supplierId)}`;
+// qidiruv qatori: ro'yxat uzun — sarlavha ostida yopishib turadi
+function searchBar(placeholder, onInput, extra = '') {
+  const input = el('input', { type: 'search', className: 'search-input om-search', placeholder, autocomplete: 'off', enterKeyHint: 'search', ariaLabel: placeholder });
+  input.addEventListener('input', () => onInput(input.value));
+  const hdr = document.querySelector('.app-header');
+  if (hdr) document.documentElement.style.setProperty('--om-top', `${hdr.offsetHeight}px`);
+  return Object.assign(el('div', { className: 'om-search-bar' }, input, extra), { input });
+}
+
 function gate(e) {
   if (e?.code === 'login' || e?.status === 401) {
     showLogin();
@@ -41,16 +60,20 @@ async function reloadData() {
   data = await api('/api/ombor/data');
   setPerms(data.perms);
 }
-const productSelect = (value = '') => {
+// Ta'minotchi tanlangan bo'lsa — uning mahsulotlari ro'yxat boshida
+const productOptions = (value = '', supplierId = '') => {
   const groups = new Map();
+  const sup = supplierId ? data.suppliers.find((x) => x.id === supplierId) : null;
+  if (sup) groups.set(`${sup.name} mahsulotlari`, []);
   for (const p of data.products) {
-    const k = p.category || 'Boshqa';
+    const k = sup && p.supplierId === sup.id ? `${sup.name} mahsulotlari` : p.category || 'Boshqa';
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(p);
   }
-  return el('select', { className: 'om-product', ariaLabel: 'Mahsulot' }, el('option', { value: '', textContent: '— mahsulot —' }),
-    ...[...groups].map(([g, list]) => el('optgroup', { label: g }, list.map((p) => el('option', { value: p.id, textContent: p.name, selected: p.id === value })))));
+  return [el('option', { value: '', textContent: '— mahsulot —' }),
+    ...[...groups].filter(([, list]) => list.length).map(([g, list]) => el('optgroup', { label: g }, list.map((p) => el('option', { value: p.id, textContent: p.name, selected: p.id === value }))))];
 };
+const productSelect = (value = '', supplierId = '') => el('select', { className: 'om-product', ariaLabel: 'Mahsulot' }, ...productOptions(value, supplierId));
 
 /* ───────── mahsulot va ta'minotchi qo'shish (ruxsat bo'lsa) ───────── */
 function productDialog(onDone) {
@@ -113,8 +136,8 @@ async function viewIn() {
     for (const row of lines.children) t += Math.round((num(row.qtyEl.value) || 0) * (num(row.priceEl.value) || 0));
     total.textContent = formatPrice(t);
   };
-  const addLine = () => {
-    const sel = productSelect();
+  const addLine = (productId = '') => {
+    const sel = productSelect(productId, sup.value);
     const qtyEl = el('input', { inputMode: 'decimal', placeholder: 'miqdor', className: 'om-num', ariaLabel: 'Miqdor' });
     const unitEl = el('select', { className: 'om-unit', ariaLabel: 'O‘lchov' });
     const priceEl = el('input', { inputMode: 'numeric', placeholder: 'narxi', className: 'om-num', ariaLabel: 'Narx (1 birlik)' });
@@ -139,9 +162,47 @@ async function viewIn() {
       el('button', { type: 'button', className: 'line-void', ariaLabel: 'Qatorni olib tashlash', textContent: '×', onclick: () => { row.remove(); paintTotal(); } })), conv);
     Object.assign(row, { sel, qtyEl, unitEl, priceEl });
     lines.append(row);
+    if (productId) sel.dispatchEvent(new Event('change'));
   };
   addLine();
   addLine();
+  // qidirib qo'shish: yozing → bosing → qator qo'shiladi, miqdorga o'tadi
+  const hits = el('div', { className: 'om-hits' });
+  const pick = (p) => {
+    const rows = [...lines.children];
+    const row = rows.find((r) => r.sel.value === p.id) || rows.find((r) => !r.sel.value);
+    if (row && row.sel.value === p.id) row.qtyEl.focus();
+    else if (row) {
+      row.sel.value = p.id;
+      row.sel.dispatchEvent(new Event('change'));
+    } else addLine(p.id);
+    finder.input.value = '';
+    paintHits('');
+  };
+  const paintHits = (v) => {
+    if (!v.trim()) return hits.replaceChildren();
+    const used = new Set([...lines.children].map((r) => r.sel.value).filter(Boolean));
+    const list = data.products.filter((p) => matches(searchText(p), v));
+    hits.replaceChildren(...(list.length ? list.slice(0, 30).map((p) => el('button', { type: 'button', className: `om-hit${used.has(p.id) ? ' is-used' : ''}`, onclick: () => pick(p) },
+      el('span', { textContent: p.name }), el('small', { textContent: [p.category, supName(p.supplierId), used.has(p.id) ? 'qo‘shilgan' : ''].filter(Boolean).join(' · ') })))
+      : [el('p', { className: 'muted small', textContent: 'Topilmadi. Boshqacha yozib ko‘ring.' })]),
+    list.length > 30 ? el('p', { className: 'muted small', textContent: `Yana ${list.length - 30} ta — aniqroq yozing.` }) : '');
+  };
+  const finder = searchBar('🔎 Mahsulot qidirish: nomi, bo‘limi yoki ta’minotchisi', paintHits);
+  // ta'minotchi tanlansa: uning mahsulotlari ro'yxat boshiga chiqadi; "hammasi" — har biriga qator
+  const fillAll = el('button', { type: 'button', className: 'btn btn-small btn-ghost', hidden: true, onclick: () => {
+    const mine = data.products.filter((p) => p.supplierId === sup.value);
+    const used = new Set([...lines.children].map((r) => r.sel.value).filter(Boolean));
+    for (const r of [...lines.children]) if (!r.sel.value) r.remove();
+    for (const p of mine) if (!used.has(p.id)) addLine(p.id);
+    lines.querySelector('.om-line .om-num')?.focus();
+  } });
+  sup.addEventListener('change', () => {
+    for (const r of lines.children) r.sel.replaceChildren(...productOptions(r.sel.value, sup.value));
+    const n = data.products.filter((p) => p.supplierId === sup.value).length;
+    fillAll.hidden = !n;
+    fillAll.textContent = `＋ Barcha ${n} mahsuloti`;
+  });
   const save = el('button', { type: 'button', className: 'btn btn-pay btn-wide', textContent: '✓ Kirimni saqlash' });
   save.addEventListener('click', async () => {
     err.hidden = true;
@@ -173,8 +234,10 @@ async function viewIn() {
     !data.products.length ? el('p', { className: 'notice', textContent: 'Mahsulotlar ro‘yxati bo‘sh. Admin panel → Ombor bo‘limida qo‘shiladi.' }) : '',
     el('section', { className: 'card-lite om-form' },
       el('div', { className: 'ctl-row om-top' }, sup, addSup, day),
+      finder, hits,
+      fillAll,
       lines,
-      el('button', { type: 'button', className: 'btn btn-small btn-ghost', textContent: '+ Yana mahsulot', onclick: addLine }),
+      el('button', { type: 'button', className: 'btn btn-small btn-ghost', textContent: '+ Yana mahsulot', onclick: () => addLine() }),
       el('div', { className: 'om-sum' }, el('span', { textContent: 'Jami' }), total),
       note, err, save),
     el('h2', { className: 'list-head', textContent: 'Oxirgi kirimlar (7 kun)' }), recent);
@@ -214,6 +277,7 @@ async function viewCount(dayArg = data.today) {
   const day = el('input', { type: 'date', value: rep.day, max: data.today, ariaLabel: 'Sana', onchange: (e) => viewCount(e.target.value) });
   const rows = [];
   const byCat = new Map();
+  const found = [];
   for (const r of rep.rows) {
     const p = data.products.find((x) => x.id === r.id) || { ...r, packs: [], units: r.units || [] };
     const packs = p.packs || [];
@@ -237,7 +301,24 @@ async function viewCount(dayArg = data.today) {
     const k = r.category || 'Boshqa';
     if (!byCat.has(k)) byCat.set(k, []);
     byCat.get(k).push(line);
+    found.push({ line, text: `${r.name} ${k} ${supName(r.supplierId)}` });
   }
+  // qidiruv: mos kelmaganlari yashiriladi (yozilgan raqamlari saqlanib qoladi)
+  const sections = [...byCat].map(([cat, list]) => el('section', { className: 'card-lite' }, el('h3', { textContent: cat }), ...list));
+  const shown = el('small', { className: 'muted om-shown' });
+  const none = el('p', { className: 'muted', hidden: true, textContent: 'Topilmadi.' });
+  const filter = (v) => {
+    let n = 0;
+    for (const f of found) {
+      f.line.hidden = Boolean(v.trim()) && !matches(f.text, v);
+      if (!f.line.hidden) n += 1;
+    }
+    for (const sec of sections) sec.hidden = ![...sec.querySelectorAll('.om-count')].some((x) => !x.hidden);
+    shown.textContent = v.trim() ? `${n} / ${found.length}` : `${found.length} ta`;
+    none.hidden = n > 0;
+  };
+  const bar = searchBar('🔎 Mahsulot qidirish…', filter, shown);
+  filter('');
   const err = el('p', { className: 'form-error', role: 'alert', hidden: true });
   const save = el('button', { type: 'button', className: 'btn btn-pay btn-wide', textContent: '✓ Qoldiqni saqlash' });
   save.addEventListener('click', async () => {
@@ -266,7 +347,7 @@ async function viewCount(dayArg = data.today) {
   app.replaceChildren(
     el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Kunlik qoldiq (astatka)' }), day),
     el('p', { className: 'muted', textContent: rep.counted ? `Saqlangan: ${rep.countedByName} · ${new Date(rep.countedAt).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}. O‘zgartirib qayta saqlash mumkin.` : 'Omborda qolgan mahsulotni sanab yozing. Qadoqda bo‘lsa — qadoq va donani alohida yozing, jami o‘zi hisoblanadi.' }),
-    ...(rows.length ? [...byCat].map(([cat, list]) => el('section', { className: 'card-lite' }, el('h3', { textContent: cat }), ...list)) : [el('p', { className: 'notice', textContent: 'Mahsulotlar ro‘yxati bo‘sh.' })]),
+    ...(rows.length ? [bar, none, ...sections] : [el('p', { className: 'notice', textContent: 'Mahsulotlar ro‘yxati bo‘sh.' })]),
     err, can('stock.count') ? save : '');
 }
 
@@ -283,16 +364,41 @@ async function viewReport(dayArg = data.today) {
   const day = el('input', { type: 'date', value: rep.day, max: data.today, ariaLabel: 'Sana', onchange: (e) => viewReport(e.target.value) });
   const th = (t, cls = '') => el('th', { className: cls, textContent: t });
   const td = (t, cls = '') => el('td', { className: cls, textContent: t });
+  // bugun nimadir bo'lgan (keldi, sotildi, ishchi oldi, sanaldi, sarf, kamomad) — uzun ro'yxatda shular kerak bo'ladi
+  const moved = (r) => Boolean(r.in || r.sold || r.taken || r.used || r.close !== null || r.diff || r.low);
+  const trs = rep.rows.map((r) => ({ r, tr: el('tr', { className: r.low ? 'is-low' : '' },
+    td(`${r.name} (${r.unitLabel})`), td(q(r.open), 'num'), td(r.in ? `+${q(r.in)}` : '—', 'num'),
+    td(r.linked ? (r.sold ? `−${q(r.sold)}` : '0') : q(r.used), 'num'),
+    td(r.linked && r.taken ? `−${q(r.taken)}` : '—', 'num'),
+    td(r.expected !== null ? `${q(r.expected)}${r.low && r.close === null ? ' ⚠' : ''}` : '—', `num${r.expected !== null && r.expected < 0 ? ' is-bad' : ''}`),
+    td(`${q(r.close)}${r.low && r.close !== null ? ' ⚠' : ''}`, 'num'),
+    td(r.diff === null ? '—' : r.diff ? `${r.diff > 0 ? '+' : ''}${q(r.diff)}` : '✓', `num${r.diff ? ' is-bad' : ''}`)) }));
+  const onlyMoved = el('input', { type: 'checkbox', className: 'switch', id: 'om-moved' });
+  const shown = el('small', { className: 'muted om-shown' });
+  let query = '';
+  const filter = () => {
+    let n = 0;
+    for (const { r, tr } of trs) {
+      tr.hidden = (onlyMoved.checked && !moved(r)) || (query.trim() && !matches(`${r.name} ${r.category || ''} ${supName(r.supplierId)}`, query));
+      if (!tr.hidden) n += 1;
+    }
+    shown.textContent = n === trs.length ? `${n} ta` : `${n} / ${trs.length}`;
+  };
+  onlyMoved.addEventListener('change', filter);
+  const bar = searchBar('🔎 Mahsulot qidirish…', (v) => { query = v; filter(); },
+    el('label', { className: 'om-moved' }, onlyMoved, el('span', { textContent: 'Faqat bugun harakat bo‘lganlar' }), shown));
+  filter();
   app.replaceChildren(
     el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Ombor hisoboti' }), day),
     el('p', { className: 'muted', textContent: `${rep.prevDay ? `Kechagi qoldiq: ${rep.prevDay}` : 'Oldingi qoldiq yozilmagan'} · ${rep.counted ? `bugungi qoldiq yozilgan (${rep.countedByName})` : 'bugungi qoldiq hali yozilmagan'} · kirim: ${formatPrice(rep.totalIn)}` }),
+    el('p', { textContent: `Ombordan sotildi: ${formatPrice(rep.soldSum || 0)} · ishchilar olgani: ${formatPrice(rep.takenSum || 0)}` }),
+    bar,
     el('div', { className: 'om-table-wrap' }, el('table', { className: 'om-table' },
-      el('thead', {}, el('tr', {}, th('Mahsulot'), th('Kecha', 'num'), th('Keldi', 'num'), th('Sarf', 'num'), th('Bugun', 'num'))),
-      el('tbody', {}, rep.rows.map((r) => el('tr', { className: r.low ? 'is-low' : '' },
-        td(`${r.name} (${r.unitLabel})`), td(q(r.open), 'num'), td(r.in ? `+${q(r.in)}` : '—', 'num'), td(q(r.used), `num${r.used !== null && r.used < 0 ? ' is-bad' : ''}`), td(`${q(r.close)}${r.low ? ' ⚠' : ''}`, 'num')))))),
+      el('thead', {}, el('tr', {}, th('Mahsulot'), th('Kecha', 'num'), th('Keldi', 'num'), th('Sotildi', 'num'), th('Ishchilar', 'num'), th('Qolishi kerak', 'num'), th('Sanaldi', 'num'), th('Farq', 'num'))),
+      el('tbody', {}, trs.map((x) => x.tr)))),
     rep.suppliers.length ? el('section', { className: 'card-lite' }, el('h3', { textContent: 'Ta’minotchilar' }),
       el('dl', { className: 'k-pay-rows' }, rep.suppliers.map((s) => el('div', {}, el('dt', { textContent: `${s.name} · ${s.count} ta kirim` }), el('dd', { textContent: formatPrice(s.total) }))))) : '',
-    el('p', { className: 'muted small', textContent: 'Sarf = kechagi qoldiq + kelgan − bugungi qoldiq. ⚠ — admin belgilagan eng kam miqdordan kam qolgan.' }));
+    el('p', { className: 'muted small', textContent: `Sotildi — kassa va ofitsiantlar yozgan buyurtmalardan. Ishchilar — ishchilar xarajatiga yozilgani. Ichimlik va sigaretlar ro‘yxati menyudagi bilan bir xil. Qolishi kerak = oxirgi sanalgan qoldiq${rep.prevDay ? ` (${rep.prevDay})` : ''} + kelgan − sotilgan − ishchilar olgani. Farq — sanalgan qoldiq bilan: minus — kamomad. Menyuga bog‘lanmagan mahsulotda (go‘sht, guruch…) “Sotildi” o‘rnida sarf. ⚠ — eng kam miqdordan kam.` }));
 }
 
 /* ───────── yo'naltirish va kirish ───────── */

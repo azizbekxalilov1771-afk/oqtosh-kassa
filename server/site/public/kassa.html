@@ -15,6 +15,7 @@
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="order.css">
   <link rel="stylesheet" href="pos.css">
+  <link rel="stylesheet" href="kassa.css">
   <script type="module" src="js/kassa.js"></script>
 </head>
 <body class="order-app staff-app kassa-app">
@@ -26,23 +27,14 @@
       <span>Kassa</span>
     </a>
     <span class="staff-name" id="staff-name"></span>
-    <nav class="app-tabs" id="kassa-tabs" aria-label="Kassa bo‘limlari" hidden>
-      <a href="#stollar" data-tab="stollar">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5"/></svg>
-        <span>Stollar</span><b class="tab-badge" id="kassa-badge" hidden></b>
-      </a>
-      <a href="#yetkazish" data-tab="yetkazish">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="17" r="3"/><circle cx="18" cy="17" r="3"/><path d="M6 17l4-7h5l3 7M10 10l-1.5-3H6M15 10l1-3h2.5"/></svg>
-        <span>Yetkazish</span>
-      </a>
-      <a href="#smena" data-tab="smena">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="6.5" width="17" height="12" rx="2"/><path d="M3.5 10.5h17M7.5 14.5h3"/></svg>
-        <span>Smena</span>
-      </a>
-      <a href="#tarix" data-tab="tarix">
-        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3.5h10a1 1 0 0 1 1 1v16l-3-2-3 2-3-2-3 2v-16a1 1 0 0 1 1-1zM9 8.5h6M9 12h6"/></svg>
-        <span>Tarix</span>
-      </a>
+    <div class="kx-screen" id="k-screen" hidden></div>
+    <nav class="k-topnav" id="kassa-tabs" aria-label="Kassa" hidden>
+      <button type="button" data-act="add" class="is-add"><b aria-hidden="true">+</b><span>Qo‘shish</span></button>
+      <a href="#stollar" data-tab="stollar"><b aria-hidden="true">🪑</b><span>Stol</span></a>
+      <button type="button" data-act="saboy" class="is-saboy"><b aria-hidden="true">↗</b><span>O‘zim bilan</span></button>
+      <button type="button" data-act="refresh" class="is-refresh"><b aria-hidden="true">⟳</b><span>Yangilash</span></button>
+      <button type="button" data-act="menu" class="is-menu"><b aria-hidden="true">☰</b><span>Menyu</span><i class="tab-badge" id="kassa-badge" hidden></i></button>
+      <button type="button" data-act="logout" class="is-logout"><b aria-hidden="true">🔒</b><span>Chiqish</span></button>
     </nav>
   </header>
   <main class="app-main" id="app" aria-live="polite">

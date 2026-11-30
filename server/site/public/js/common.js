@@ -92,9 +92,16 @@ export function orderTarget(info) {
   return { href: url, external: /^https?:\/\//.test(url) };
 }
 
+// Saytda onlayn buyurtma bormi (admin → Restoran ma'lumotlari → Onlayn buyurtma: yetkazib berish, stolga).
+// Yo'q bo'lsa — "Buyurtma berish" tugmalari umuman ko'rinmaydi: mijoz menyuni ko'radi va shikoyat qoldiradi.
+export const orderingOn = (info) => /^https?:\/\//.test(info?.orderUrl || '')
+  || (info?.orderingEnabled !== false && (info?.tableOrdering === true || info?.deliveryOrdering === true));
+
 export function wireOrderLinks(info) {
   const { href, external } = orderTarget(info);
+  const on = orderingOn(info);
   for (const a of $$('[data-order]')) {
+    a.hidden = !on;
     a.href = href;
     if (info?.orderLabel) a.textContent = info.orderLabel;
     if (external) Object.assign(a, { target: '_blank', rel: 'noopener' });
@@ -186,3 +193,36 @@ if (window.AndroidApp?.setPull) {
   }, { passive: true, capture: true });
   addEventListener('touchend', () => setTimeout(() => window.AndroidApp.setPull(true), 50), { passive: true, capture: true });
 }
+
+// Sticky sarlavha balandligi: telefonda header ikki qatorga bo'linib ketishi mumkin, shuning uchun
+// --header-h ni haqiqiy balandlikka moslaymiz. Shu bilan ostidagi yopishib turadigan panellar
+// (stol kategoriyalari, qidiruv) sarlavha ostidan ko'rinib turadi, uning ostida qolib ketmaydi.
+(() => {
+  const header = document.querySelector('.app-header');
+  if (!header) return;
+  const sync = () => {
+    const h = Math.round(header.getBoundingClientRect().height);
+    if (!h) return;
+    // body.staff-app ham --header-h ni belgilaydi, shuning uchun ikkalasiga ham yozamiz (inline qiymat ustun turadi)
+    document.documentElement.style.setProperty('--header-h', `${h}px`);
+    document.body.style.setProperty('--header-h', `${h}px`);
+  };
+  sync();
+  requestAnimationFrame(sync);
+  addEventListener('load', sync);
+  addEventListener('resize', sync);
+  addEventListener('orientationchange', () => setTimeout(sync, 150));
+  if (window.ResizeObserver) new ResizeObserver(sync).observe(header);
+  document.fonts?.ready.then(sync).catch(() => {});
+  // Ba'zi qurilmalarda birinchi o'lchov noto'g'ri chiqishi mumkin (shrift kech yuklangan, header keyin ikki qatorga bo'lingan).
+  // Shunda yopishib turgan panel (stol kategoriyalari) header ostida qolib ketadi. Birinchi scrollda darrov tuzatamiz.
+  let ticking = false;
+  addEventListener('scroll', () => {
+    if (ticking) return;
+    ticking = true;
+    requestAnimationFrame(() => {
+      sync();
+      ticking = false;
+    });
+  }, { passive: true });
+})();

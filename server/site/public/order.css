@@ -472,7 +472,10 @@ div.bill-round-head { cursor: default; }
 .staff-list > li { display: grid; gap: 8px; }
 .quick-accept { margin-top: 0; min-height: 50px; font-size: 16px; }
 .scan-btn { min-height: 56px; font-size: 17px; }
-.floor { display: grid; gap: 6px; }
+/* minmax(0, 1fr): zallar qatori (ko'p zal — keng) ustunni kengaytirib yubormasin. Aks holda telefonda stollar
+   ekrandan chiqib ketadi (8–14 ustun), boshqa zallar ko'rinmaydi va sahifa "qotib qolgandek" bo'ladi */
+.floor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 6px; }
+.floor > *, .floor2, .floor2-main, .floor-grid { min-width: 0; }
 .floor-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
 .floor-table {
   position: relative; display: grid; place-content: center; gap: 4px; min-height: 84px; padding: 8px 6px;
@@ -493,13 +496,20 @@ div.bill-round-head { cursor: default; }
 .stack-actions.row > .btn-ghost:only-child { grid-column: 1 / -1; }
 
 /* QR skaner */
-.scan-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; background: #000; animation: rise .25s var(--ease); }
+/* skaner — butun ekran <dialog> (boshqa oynalar ustida) */
+dialog.scan-overlay, .staff-app dialog.scan-overlay { position: fixed; inset: 0; z-index: 100; display: grid; place-items: center; width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; border-radius: 0; background: #000; color: #fff; overflow: hidden; animation: none; box-shadow: none; }
+dialog.scan-overlay::backdrop { background: #000; }
+.scan-actions { position: absolute; left: 16px; right: 16px; bottom: calc(24px + env(safe-area-inset-bottom)); display: flex; gap: 10px; justify-content: center; flex-wrap: wrap; }
+.scan-btn-ghost { min-height: 54px; padding: 0 22px; border-radius: 14px; background: rgb(0 0 0 / .55); color: #fff; border: 1px solid rgb(255 255 255 / .45); font-size: 16px; font-weight: 700; -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+.scan-torch { position: absolute; top: calc(16px + env(safe-area-inset-top)); right: 16px; width: 54px; height: 54px; border-radius: 50%; border: 1px solid rgb(255 255 255 / .45); background: rgb(0 0 0 / .5); color: #fff; font-size: 24px; }
+.scan-torch[aria-pressed="true"] { background: var(--gold-soft); color: #000; }
+.scan-torch[hidden] { display: none; }
 .scan-video { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .scan-frame { position: relative; width: min(70vw, 300px); aspect-ratio: 1; border-radius: 26px; box-shadow: 0 0 0 100vmax rgb(0 0 0 / .55); border: 3px solid var(--gold-soft); }
 .scan-frame::after { content: ""; position: absolute; left: 8%; right: 8%; top: 10%; height: 2px; background: var(--gold-soft); box-shadow: 0 0 12px var(--gold-soft); animation: scanline 2s ease-in-out infinite alternate; }
 @keyframes scanline { to { top: 88%; } }
 .scan-hint { position: absolute; top: calc(50% + min(35vw, 150px) + 22px); left: 16px; right: 16px; text-align: center; color: #fff; font-weight: 600; }
-.scan-close { position: absolute; bottom: calc(24px + env(safe-area-inset-bottom)); left: 50%; transform: translateX(-50%); background: rgb(0 0 0 / .5); color: #fff; border-color: rgb(255 255 255 / .4); -webkit-backdrop-filter: blur(8px); backdrop-filter: blur(8px); }
+
 
 /* ── kassa ── */
 .kassa-tabs { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 260px), 1fr)); gap: 10px; }
@@ -780,7 +790,7 @@ dialog.pos::backdrop { background: rgb(0 0 0 / .7); }
 @media (max-width: 820px) {
   dialog.pos { width: 100vw; height: 100dvh; border-radius: 0; border: 0; }
   .pos-body { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr) auto; }
-  .pos-cart { border-left: 0; border-top: 1px solid var(--line); max-height: 46dvh; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .pos-cart { border-left: 0; border-top: 1px solid var(--line); max-height: 58dvh; padding: 0 14px max(12px, env(safe-area-inset-bottom)); transition: max-height .26s var(--ease); }
   .pos-cart:not(.has-items) .pos-comment, .pos-cart:not(.has-items) .pos-comment-btn, .pos-cart:not(.has-items) .pos-saboy { display: none; }
   .pos-menu { grid-template-columns: 104px minmax(0, 1fr); gap: 8px; padding: 10px; }
   .pos-cats { padding-right: 0; }
@@ -804,7 +814,8 @@ dialog.pos-opts h3 { margin: 0 0 12px; }
 .pos-kg { min-height: 52px; padding: 10px 14px; border-radius: 12px; border: 1px solid var(--line); background: var(--plate-lo); color: var(--ink); font: 700 1.3rem var(--body); }
 
 /* hisobga qo'shish tugmalari, saboy */
-.add-row { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin: 0 0 14px; }
+.add-row { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 0 0 14px; }
+.add-row .btn { min-width: 0; padding-inline: 10px; white-space: normal; text-align: center; line-height: 1.2; }
 .k-add { display: flex; gap: 8px; flex-wrap: wrap; margin: 4px 0 10px; }
 .floor-tools { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .floor-tools p { margin: 0; }
@@ -827,10 +838,24 @@ dialog.pay-dialog > * + * { margin-top: 14px; }
 .pay-change { font-size: 1.3rem; color: #9fe0a8; }
 .pay-change.is-bad { color: #ff9d8a; }
 @media (max-width: 820px) {
-  .pos-cart { max-height: 44dvh; gap: 8px; }
-  .pos-cart-list { max-height: 20dvh; }
+  .pos-cart { gap: 8px; }
+  /* dastak: savatni tepaga surib to'liq ochish */
+  .pos-cart-grip { display: flex; flex-direction: column; align-items: center; gap: 4px; width: calc(100% + 28px); margin: 0 -14px; padding: 9px 0 7px; border: 0; border-top: 1px solid var(--line); background: var(--plate-lo); color: var(--gold-soft); font: 700 14px/1 var(--body); cursor: pointer; position: sticky; top: 0; z-index: 2; }
+  .pos-grip-bar { width: 48px; height: 5px; border-radius: 99px; background: color-mix(in srgb, var(--gold-soft) 60%, var(--line)); }
+  .pos-cart-head { padding-top: 2px; }
+  .pos-cart-list { min-height: 150px; scroll-padding-block: 6px; }
   .pos-comment { min-height: 44px; }
+  /* yopiq holatda ro'yxatga joy bo'lsin: saboy/izoh faqat ochilganda ko'rinadi (bir bosishda ochiladi) */
+  dialog.pos:not(.cart-open) .pos-saboy, dialog.pos:not(.cart-open) .pos-comment-btn { display: none; }
+  /* ochilganda — deyarli butun ekran, taomlar menyusi tepada kichrayadi */
+  dialog.pos.cart-open .pos-cart { max-height: 92dvh; }
+  dialog.pos.cart-open .pos-menu { min-height: 76px; }
 }
+/* oxirgi qo'shilgan taom qisqa yonib qo'yadi — ofitsiant nima qo'shganini ko'radi */
+@keyframes posLineFlash { from { background: rgb(var(--accent-rgb) / .34); } to { background: transparent; } }
+.pos-line-flash { animation: posLineFlash 1s var(--ease); }
+@media (prefers-reduced-motion: reduce) { .pos-line-flash { animation: none; } }
+@media (min-width: 821px) { .pos-cart-grip { display: none; } }
 .pay-dialog .row, .pos-opts .row { display: flex; gap: 10px; align-items: center; }
 .pay-dialog .row .btn-pay { flex: 1; }
 /* almashtirgich (saboy, to'lov cheki) */
@@ -910,8 +935,11 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .shift-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin: 0 0 12px; padding: 8px 12px; border-radius: 12px; background: var(--plate-hi); border: 1px solid var(--line); font-size: 14px; }
 .shift-bar.is-warn { border-color: rgb(var(--accent-rgb) / .6); background: rgb(var(--accent-rgb) / .1); }
 @media (max-width: 720px) {
-  .floor2 { grid-template-columns: 104px minmax(0, 1fr); gap: 8px; }
-  .floor-hall-btn { min-height: 48px; padding: 6px 8px; font-size: 13px; flex-direction: column; align-items: flex-start; gap: 2px; }
+  /* telefonda zallar yuqorida gorizontal qator — tepaga surilganda sarlavha ostida yopishib turadi, surilib ketmaydi */
+  .floor2 { display: block; }
+  .floor-halls { flex-direction: row; overflow-x: auto; gap: 8px; position: sticky; top: calc(var(--header-h) - 1px); z-index: 8; margin: 0 -16px 10px; padding: 8px 16px; background: rgb(var(--bg-rgb)); border-bottom: 1px solid var(--line); -webkit-overflow-scrolling: touch; scrollbar-width: none; }
+  .floor-halls::-webkit-scrollbar { display: none; }
+  .floor-hall-btn { flex: 0 0 auto; flex-direction: row; min-height: 44px; padding: 6px 12px; font-size: 13px; }
   .floor-legend { display: none; }
 }
 /* Mison kassasining o'zida ochilgan hisoblar — ko'k */
@@ -953,6 +981,21 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .line-right { display: inline-flex; align-items: center; gap: 8px; }
 .line-void { width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgb(var(--bad-rgb) / .5); background: none; color: var(--anor); font: 700 1.1rem/1 var(--body); cursor: pointer; }
 .line-void:hover { background: rgb(var(--bad-rgb) / .14); }
+/* taom sonini / og'irligini to'g'irlash */
+.line-edit { min-width: 38px; height: 34px; padding: 0 8px; border-radius: 10px; border: 1px solid var(--line); background: var(--plate-hi); color: inherit; font: 700 1.05rem/1 var(--body); cursor: pointer; }
+.line-edit:hover { border-color: var(--gold-soft); }
+.line-right { display: inline-flex; align-items: center; gap: 8px; }
+.qty-dialog { width: min(440px, calc(100vw - 24px)); }
+.qty-row { display: grid; grid-template-columns: auto 1fr auto; gap: 8px; align-items: center; margin: 10px 0; }
+.qty-step { min-width: 64px; min-height: 56px; border-radius: 12px; border: 1px solid var(--line); background: var(--plate-hi); color: inherit; font: 700 1.2rem/1 var(--body); cursor: pointer; }
+.qty-field { display: flex; align-items: center; gap: 6px; }
+.qty-input { width: 100%; min-height: 56px; font-size: 1.6rem; font-weight: 800; text-align: center; }
+.qty-quick { margin: 4px 0 8px; }
+.qty-total { display: flex; justify-content: space-between; align-items: baseline; margin: 6px 0; font-size: 1.1rem; }
+.qty-hint:empty { display: none; }
+.pos-qty-kgbox .pos-qty-kg { min-width: 64px; text-align: center; font-weight: 700; }
+.floor-table.is-other { opacity: .55; }
+
 .order-lines.voided li, .bill-items li.is-void { color: var(--muted); text-decoration: line-through; text-decoration-color: rgb(var(--bad-rgb) / .7); }
 .order-lines.voided li small { text-decoration: none; display: block; }
 .void-step { display: flex; align-items: center; gap: 12px; }
@@ -999,6 +1042,18 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .om-table .num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .om-table tr.is-low td { background: rgb(var(--bad-rgb) / .08); }
 .om-table .is-bad { color: #ff9d8a; }
+/* ombor qidiruvi: sarlavha ostida yopishib turadi */
+.om-search-bar { position: sticky; top: var(--om-top, 60px); z-index: 5; display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 0; background: rgb(var(--bg-rgb)); }
+.om-search-bar .om-search { flex: 1 1 260px; min-height: 48px; font-size: 16px; }
+.om-shown { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.om-moved { display: inline-flex; gap: 8px; align-items: center; font-size: 14px; cursor: pointer; }
+.om-form .om-search-bar { position: static; padding: 0; background: none; }
+.om-hits { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 6px; max-height: 42vh; overflow: auto; }
+.om-hits:empty { display: none; }
+.om-hit { display: grid; gap: 2px; text-align: left; padding: 9px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--plate-hi); color: inherit; font: inherit; font-size: 15px; cursor: pointer; }
+.om-hit small { color: var(--muted); font-size: 12px; }
+.om-hit.is-used { border-color: var(--ishkor, #2f80ed); }
+.om-count[hidden], .om-table tr[hidden] { display: none; }
 @media (max-width: 720px) {
   .om-line { grid-template-columns: 1fr; }
   .om-count { grid-template-columns: 1fr; }
@@ -1060,3 +1115,11 @@ body.in-telegram .app-main { padding-top: 14px; }
 @media (max-width: 760px) {
   body.in-telegram.order-app .app-tabs { bottom: calc(8px + env(safe-area-inset-bottom)); }
 }
+.qty-dialog #qty-edit-reason { width: 100%; box-sizing: border-box; margin: 6px 0; }
+
+/* SMS orqali kirish */
+.login-sms .sms-form { margin-top: 2px; }
+.login-sms .sms-form input { font-variant-numeric: tabular-nums; }
+.login-sms .btn-sms { margin-top: 6px; min-height: 54px; font-size: 17px; }
+.login-sms .sms-resend:disabled { opacity: .55; cursor: default; text-decoration: none; }
+.login-sms .login-status { text-align: center; }

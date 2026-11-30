@@ -368,7 +368,7 @@ export async function recentAgentJobs(limit = 20) {
 const widthOf = (p) => (p?.paper === 58 ? 32 : 48);
 
 export async function queueBill(printer, kind, data, { brand, footer, byName = '', number = '' }) {
-  const title = kind === 'test' ? 'Sinov cheki' : kind === 'order' ? `Buyurtma #${data.number}` : kind === 'paidorder' ? `To‘lov · yetkazish #${data.number}`
+  const title = kind === 'test' ? 'Sinov cheki' : kind === 'qr' ? `QR · ${data.label || ''}` : kind === 'order' ? `Buyurtma #${data.number}` : kind === 'paidorder' ? `To‘lov · yetkazish #${data.number}`
     : kind === 'shift' ? `${data.status === 'closed' ? 'Z' : 'X'}-hisobot · smena #${data.number}` : `${kind === 'paid' ? 'To‘lov' : 'Hisob'} · ${data.tableLabel || ''}`;
   const id = await queueAgentJob({
     printerId: printer.id, kind, title, station: 'Kassa', byName, tabId: data?.id && (kind === 'tab' || kind === 'paid') ? data.id : '',

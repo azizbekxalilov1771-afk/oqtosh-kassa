@@ -3,8 +3,8 @@
 // internet uzilsa — sahifa, JS, CSS va rasmlar shu nusxadan ochiladi (oq "sahifa topilmadi" oynasi chiqmaydi).
 // /api so'rovlari, POST va boshqa saytlar hech qachon saqlanmaydi: buyurtma va to'lov faqat server orqali.
 
-const CACHE = 'oq-xodim-v1';
-const SHELL = ['kassa.html', 'ofitsiant.html', 'kuryer.html', 'ombor.html', 'styles.css', 'order.css', 'pos.css', 'logo.jpg', 'favicon.png'];
+const CACHE = 'oq-xodim-v2';
+const SHELL = ['kassa.html', 'ofitsiant.html', 'kuryer.html', 'ombor.html', 'oshxona.html', 'styles.css', 'order.css', 'pos.css', 'kassa.css', 'oshxona.css', 'logo.jpg', 'favicon.png'];
 
 self.addEventListener('install', (e) => {
   self.skipWaiting();

@@ -1,10 +1,10 @@
 import { api } from '../auth.js';
 import { el, btn, busy, toast, pageHead, card, textField, selectField, fmtDateTime } from '../ui.js';
 
-const ROLES = [['waiter', 'Ofitsiant'], ['cashier', 'Kassir'], ['courier', 'Kuryer'], ['storekeeper', 'Omborchi']];
+const ROLES = [['waiter', 'Ofitsiant'], ['cashier', 'Kassir'], ['courier', 'Kuryer'], ['storekeeper', 'Omborchi'], ['cook', 'Oshpaz']];
 const ROLE_NAME = Object.fromEntries(ROLES);
 // Xodim sahifalari shu (admin) saytda: /xodim/...
-const PAGE = { waiter: '/xodim/ofitsiant.html', cashier: '/xodim/kassa.html', courier: '/xodim/kuryer.html', storekeeper: '/xodim/ombor.html' };
+const PAGE = { waiter: '/xodim/ofitsiant.html', cashier: '/xodim/kassa.html', courier: '/xodim/kuryer.html', storekeeper: '/xodim/ombor.html', cook: '/xodim/oshxona.html' };
 
 // Ruxsatlar: uch holat — lavozimdagidek / ruxsat / taqiq
 function permsDialog(s, groups, roleMap, onSaved) {
@@ -46,13 +46,13 @@ function permsDialog(s, groups, roleMap, onSaved) {
   dlg.showModal();
 }
 
-// PIN'ni bir marta ko'rsatish (keyin hech qayerda ko'rinmaydi)
+// Yangi PIN oynasi (keyin ham "👁 PIN'lar" tugmasi bilan ko'rinadi)
 function showPassword(name, phone, password) {
   const dlg = el('dialog', { className: 'pw-dialog' },
     el('h2', { textContent: 'Xodim PIN’i' }),
     el('p', { className: 'muted', textContent: `${name}${phone ? ` · ${phone}` : ''}` }),
     el('p', { className: 'pw-big', textContent: password }),
-    el('p', { className: 'muted small', textContent: 'Xodimga ayting. Bu PIN boshqa ko‘rsatilmaydi — unutsa, yangisini berasiz. Kirish: o‘z sahifasida faqat shu 4 xonali PIN (telefon raqami shart emas). Har bir xodimning PIN’i boshqalarnikidan farq qiladi.' }),
+    el('p', { className: 'muted small', textContent: 'Xodimga ayting. Unutsa — shu sahifada “👁 PIN’larni ko‘rsatish” tugmasi bilan qayta ko‘rasiz. Kirish: o‘z sahifasida faqat shu 4 xonali PIN (telefon raqami shart emas). Har bir xodimning PIN’i boshqalarnikidan farq qiladi.' }),
     el('div', { className: 'row' },
       btn('Nusxa olish', async () => {
         try {
@@ -73,6 +73,25 @@ export async function render(root) {
   let wp = await api('/workplace').catch(() => null);
   let perm = await api('/permissions').catch(() => null);
   const list = el('div', { className: 'stack' });
+  let pins = null; // ko'rsatilgan PIN'lar { id: '4821' } — sahifadan chiqilsa yo'qoladi
+  const pinToggle = btn('👁 PIN’larni ko‘rsatish', (e) => {
+    if (pins) {
+      pins = null;
+      pinToggle.textContent = '👁 PIN’larni ko‘rsatish';
+      return paint();
+    }
+    busy(e.currentTarget, '…', async () => {
+      try {
+        ({ pins } = await api('/staff/pins'));
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }).then(() => {
+      if (!pins) return;
+      pinToggle.textContent = '🙈 PIN’larni yashirish';
+      paint();
+    });
+  }, 'btn-ghost btn-small pin-toggle');
   const wpBox = el('div', { className: 'stack' });
 
   const refreshStaff = async () => {
@@ -153,13 +172,25 @@ export async function render(root) {
     return el('li', { className: 'item staff-item' },
       el('div', { className: 'item-main' },
         el('h3', {}, s.name || 'Ismsiz', ' ', el('span', { className: `role-badge is-${s.role}`, textContent: ROLE_NAME[s.role] }),
-          s.hasPassword ? el('span', { className: 'role-badge is-pw', textContent: '🔑 PIN' }) : el('span', { className: 'role-badge is-nopw', textContent: 'PIN yo‘q' })),
+          pinBadge(s)),
         el('p', { className: 'muted', textContent: [s.phone, s.username && `@${s.username}`, s.noTelegram ? 'Telegram’siz' : ''].filter(Boolean).join(' · ') })),
       el('div', { className: 'item-actions' }, ...actions));
   }
 
+  const pinBar = () => el('div', { className: 'row pin-bar' }, pinToggle,
+    el('span', { className: 'muted small', textContent: pins ? 'PIN’lar ko‘rinib turibdi — ekranni begonaga ko‘rsatmang.' : 'Xodim PIN’ini unutsa — shu yerdan ko‘ring (har ko‘rish jurnalga yoziladi).' }));
+
+  function pinBadge(s) {
+    if (!s.hasPassword) return el('span', { className: 'role-badge is-nopw', textContent: 'PIN yo‘q' });
+    if (!pins) return el('span', { className: 'role-badge is-pw', textContent: '🔑 PIN' });
+    const v = pins[s.id];
+    return v
+      ? el('span', { className: 'role-badge is-pw pin-shown', title: 'Xodimning PIN’i', textContent: `🔑 ${v}` })
+      : el('span', { className: 'role-badge is-nopw', title: 'Bu PIN eski usulda saqlangan. Xodim bir marta PIN bilan kirgach ko‘rinadi — yoki “Yangi PIN” bering.', textContent: '🔑 xodim kirgach ko‘rinadi' });
+  }
+
   function paint() {
-    list.replaceChildren(...ROLES.map(([role, title]) => {
+    list.replaceChildren(pinBar(),...ROLES.map(([role, title]) => {
       const mine = items.filter((s) => s.role === role);
       return card(`${title}lar · ${mine.length}`, `Sahifasi: ${PAGE[role]}`,
         el('ul', { className: 'item-list' }, mine.length ? mine.map(staffRow) : [el('li', { className: 'empty', textContent: `Hali ${title.toLowerCase()} yo‘q.` })]));
@@ -265,7 +296,7 @@ export async function render(root) {
 
   root.append(
     pageHead('Xodimlar', `Ofitsiant, kassir, kuryer va omborchilar. Har biri faqat o‘zining 4 xonali PIN’i bilan kiradi — telefon raqami ham, Telegram ham shart emas. Sahifalari shu admin saytida: ${location.origin}/xodim/`),
-    card('Xodim qo‘shish', 'Ism — sahifalarda va cheklarda shunday ko‘rinadi. PIN’ni bo‘sh qoldirsangiz — o‘zi yaratiladi va bir marta ko‘rsatiladi.',
+    card('Xodim qo‘shish', 'Ism — sahifalarda va cheklarda shunday ko‘rinadi. PIN’ni bo‘sh qoldirsangiz — o‘zi yaratiladi. Keyin ham “👁 PIN’larni ko‘rsatish” bilan ko‘rasiz.',
       el('div', { className: 'row align-end wrap' }, name.node, phone.node, role.node, pin.node, add),
       el('p', { className: 'muted small' }, 'Sahifalar: ', ...ROLES.flatMap(([r, t], i) => [i ? ' · ' : '', el('a', { href: PAGE[r], target: '_blank', rel: 'noopener', textContent: `${t} — ${PAGE[r]}` })]))),
     list,

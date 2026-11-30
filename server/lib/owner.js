@@ -79,7 +79,7 @@ async function computeSiteDay(db, day, catOf) {
     add(s.modes, o.mode === 'delivery' ? 'delivery' : o.mode === 'saboy' || o.takeaway ? 'saboy' : 'table', { revenue: total, orders: 1 });
     add(s.channels, o.mode === 'delivery' ? 'delivery' : o.byStaff ? 'staff' : 'qr', { revenue: total, orders: 1 });
     for (const i of liveItems(o.items)) {
-      const qty = i.unit === 'kg' ? 1 : Number(i.qty) || 0;
+      const qty = i.unit === 'kg' && !i.kgAll ? 1 : Number(i.qty) || 0;
       s.items += qty;
       add(s.products, String(i.id || i.name), { name: i.name, category: catOf(String(i.id)) || '', qty, sum: i.sum || 0 });
     }
@@ -327,7 +327,15 @@ export async function ownerExtras(q = {}) {
         prod.set(l.productId, { ...p, qty: Math.round((p.qty + l.qty) * 1000) / 1000, sum: p.sum + l.sum });
       }
     }
+    const { lastPrices } = await import('./techcards.js');
+    const prices = await lastPrices().catch(() => ({}));
+    // qoldiq (astatka): oxirgi sanalgan qoldiq, har mahsulot — miqdor va taxminiy qiymati (oxirgi kirim narxida)
+    const balance = last ? products.filter((p) => last.lines?.[p.id] !== undefined).map((p) => {
+      const q = Number(last.lines[p.id]) || 0;
+      return { name: p.name, unit: p.unitLabel, qty: q, minQty: p.minQty || 0, low: p.minQty > 0 && q < p.minQty, value: prices[p.id] ? Math.round(q * prices[p.id]) : null };
+    }).sort((a, b) => Number(b.low) - Number(a.low) || a.name.localeCompare(b.name)) : [];
     stock = {
+      balance, balanceValue: balance.reduce((a, x) => a + (x.value || 0), 0),
       totalIn: moves.reduce((a, m) => a + m.total, 0), receipts: moves.length,
       suppliers: [...sup.values()].sort((a, b) => b.total - a.total),
       products: [...prod.values()].sort((a, b) => b.sum - a.sum).slice(0, 30),
@@ -337,9 +345,20 @@ export async function ownerExtras(q = {}) {
   } catch (e) {
     console.error('[owner] ombor:', e.message);
   }
+  // Xarajatlar: kassadan olingan pullar (sababi bilan), ishchilar xarajati (avans, ovqat), ombor kirimi (ta'minotchilarga)
+  const { expensesByWorker } = await import('./staffexp.js');
+  const byWorker = await expensesByWorker(from, to).catch(() => new Map());
+  const outOps = shifts.flatMap((sh) => sh.ops.filter((o) => o.type === 'out').map((o) => ({ ...o, shift: sh.number })));
+  const staffList = [...byWorker.values()].filter((w) => w.total > 0).sort((a, b) => b.total - a.total);
+  const expenses = {
+    cashOut: { sum: outOps.reduce((a, o) => a + o.amount, 0), list: outOps.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 60) },
+    staff: { sum: staffList.reduce((a, w) => a + w.total, 0), list: staffList.slice(0, 40) },
+    purchases: stock?.totalIn || 0,
+  };
+  expenses.total = expenses.cashOut.sum + expenses.staff.sum + expenses.purchases;
   // Mison kassasida hozir ochiq stollar (saytdan yuborilmagan cheklar)
   const live = await misonLive().catch(() => null);
   const mc = live && !live.error ? live.cheques.filter((c) => (c.orderType === 1 || c.tableId) && !ourExternalId(c.externalId)) : null;
   const misonOpen = mc ? { count: mc.length, sum: mc.reduce((a, c) => a + c.total, 0) } : null;
-  return { range: { from, to }, shifts, discounts: pack(disc), voids: pack(voids), cancels: pack(cancels), moved, unpaid: { count: unpaid.length, sum: unpaid.reduce((a, t) => a + (t.total || 0), 0) }, stock, misonOpen };
+  return { range: { from, to }, expenses, shifts, discounts: pack(disc), voids: pack(voids), cancels: pack(cancels), moved, unpaid: { count: unpaid.length, sum: unpaid.reduce((a, t) => a + (t.total || 0), 0) }, stock, misonOpen };
 }

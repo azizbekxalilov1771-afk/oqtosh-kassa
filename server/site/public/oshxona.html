@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="uz">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="referrer" content="no-referrer">
+  <title>Oshxona — Oqtosh Restoran</title>
+  <meta name="theme-color" content="#0b0b0d">
+  <link rel="icon" href="favicon.png" type="image/png">
+  <link rel="apple-touch-icon" href="apple-touch-icon.png">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Golos+Text:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="order.css">
+  <link rel="stylesheet" href="pos.css">
+  <link rel="stylesheet" href="oshxona.css">
+  <script type="module" src="js/oshxona.js"></script>
+</head>
+<body class="order-app staff-app kds-app">
+  <header class="app-header">
+    <a class="brand" href="oshxona.html" aria-label="Oshxona oynasi">
+      <svg class="brand-mark" data-logo="header" viewBox="-20 -20 40 40" aria-hidden="true">
+        <circle r="19" class="f-cobalt"/><circle r="12" class="f-plate"/><circle r="4" class="f-ishkor"/>
+      </svg>
+      <span>Oshxona</span>
+    </a>
+    <span class="staff-name" id="staff-name"></span>
+    <nav class="app-tabs" id="kds-tabs" aria-label="Oshxona bo‘limlari" hidden>
+      <a href="#buyurtmalar" data-tab="buyurtmalar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8h6M9 12h6"/></svg>
+        <span>Buyurtmalar</span><b class="tab-badge" id="badge-orders" hidden></b>
+      </a>
+      <a href="#stop" data-tab="stop">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/></svg>
+        <span>Stop-list</span><b class="tab-badge is-stop" id="badge-stop" hidden></b>
+      </a>
+      <a href="#kartalar" data-tab="kartalar">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4.5h14v15H5zM8.5 9h7M8.5 12.5h7M8.5 16h4"/></svg>
+        <span>Texnik kartalar</span>
+      </a>
+    </nav>
+  </header>
+  <main class="app-main" id="app" aria-live="polite">
+    <p class="app-loading">Yuklanmoqda…</p>
+  </main>
+</body>
+</html>

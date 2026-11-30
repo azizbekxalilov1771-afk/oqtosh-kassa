@@ -9,7 +9,8 @@ export const RECEIPT_DEFAULT = {
   kitchen: {
     title: '',            // bo'lim nomi o'rniga yoki ustiga (bo'sh — bo'lim nomi)
     itemSize: 'tall',     // taom qatori: normal | tall (baland) | big (katta)
-    showNumber: true,     // #12
+    bigAll: true,         // hamma yozuv katta (stol, raqam, vaqt, taomlar) — oshpaz uzoqdan o'qisin
+    showNumber: true,     // chek raqami #12 (bir stoldagi hamma buyurtma bir xil)
     showTime: true,
     showWaiter: true,
     showHall: false,      // zal nomi (stol nomidan tashqari)

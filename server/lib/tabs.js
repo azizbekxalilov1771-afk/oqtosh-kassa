@@ -21,6 +21,16 @@ import { misonLive, ourExternalId } from './mison-live.js';
 const newId = () => (1e13 - Date.now()).toString(36).padStart(9, '0') + crypto.randomBytes(3).toString('hex');
 export const stateKey = (where) => (where.misonTableId !== undefined && where.misonTableId !== null ? `m${where.misonTableId}` : `t${tableKey(where.table) || 'x'}`);
 
+// Chek tarixi: hisobdagi har amal (ko'chirish, birlashtirish, ofitsiant, chegirma, chek chiqarish…) kim, qachon
+const logOf = (tab, actor, kind, text) => [...(tab.log || []), { atMs: Date.now(), byName: actor?.name || '', kind, text: String(text || '').slice(0, 200) }].slice(-150);
+export async function addTabLog(id, actor, kind, text) {
+  const db = await getDb();
+  if (!db || !/^[a-z0-9]{9,20}$/.test(String(id || ''))) return;
+  const ref = db.collection('tabs').doc(String(id));
+  const snap = await ref.get().catch(() => null);
+  if (snap?.exists) await ref.update({ log: logOf(snap.data(), actor, kind, text) }).catch(() => {});
+}
+
 async function needDb() {
   const db = await getDb();
   if (!db) throw new AppError(503, 'Firebase ulanmagan.');
@@ -44,6 +54,33 @@ const pctFor = (conf, where) => {
   return id && conf.perTable?.[id] !== undefined ? conf.perTable[id] : conf.defaultPct || 0;
 };
 
+/* ── chek raqami: har kuni 1 dan — 1, 2, 3… (stol hisobi, saboy, bo'lingan chek, yetkazish) ── */
+// Bitta stoldagi hamma buyurtma (qo'shimchalar ham) shu raqam bilan oshxonaga, hisob va to'lov chekiga chiqadi.
+export async function newCheckNo() {
+  const db = await needDb();
+  const day = dayOf(Date.now());
+  return db.runTransaction(async (t) => {
+    const ref = db.collection('counters').doc('checks');
+    const snap = await t.get(ref);
+    const cur = snap.exists ? snap.data() : {};
+    const n = cur.day === day ? (cur.n || 0) + 1 : 1;
+    t.set(ref, { day, n });
+    return n;
+  });
+}
+
+/** Hisob raqami (yo'q bo'lsa — beriladi: yangilanishdan oldin ochilgan hisoblar uchun) */
+export async function tabCheckNo(tabId) {
+  const db = await needDb();
+  const ref = db.collection('tabs').doc(String(tabId));
+  const snap = await ref.get();
+  if (!snap.exists) return 0;
+  if (snap.data().number) return snap.data().number;
+  const n = await newCheckNo();
+  await ref.update({ number: n });
+  return n;
+}
+
 /* ── mijoz: stolni egallash yoki o'z hisobiga qo'shish ── */
 export async function attachToTable(customer, where) {
   const db = await needDb();
@@ -52,7 +89,7 @@ export async function attachToTable(customer, where) {
   const other = mine.docs.find((d) => d.id !== key);
   if (other) throw Object.assign(new AppError(409, `Siz hozir ${other.data().tableLabel || 'boshqa stol'}dasiz. Boshqa stolga o‘tish uchun ofitsiantga ayting.`), { code: 'table-busy' });
   const pct = pctFor(await getServiceConfig(), where);
-  return db.runTransaction(async (t) => {
+  const tabId = await db.runTransaction(async (t) => {
     const sref = db.collection('table_state').doc(key);
     const snap = await t.get(sref);
     if (snap.exists) {
@@ -76,6 +113,8 @@ export async function attachToTable(customer, where) {
     t.set(sref, { tabId, customerId: customer.id, tableLabel: where.tableLabel, sinceMs: now });
     return tabId;
   });
+  await tabCheckNo(tabId);
+  return tabId;
 }
 
 /* ── xodim: bo'sh stolga buyurtma (mijozsiz hisob) va saboy ── */
@@ -83,7 +122,7 @@ export async function attachStaffTable(where, actor) {
   const db = await needDb();
   const key = stateKey(where);
   const pct = pctFor(await getServiceConfig(), where);
-  return db.runTransaction(async (t) => {
+  const tabId = await db.runTransaction(async (t) => {
     const sref = db.collection('table_state').doc(key);
     const snap = await t.get(sref);
     if (snap.exists) return snap.data().tabId; // band stol — o'sha hisobga qo'shiladi
@@ -98,15 +137,18 @@ export async function attachStaffTable(where, actor) {
     t.set(sref, { tabId, customerId: '', tableLabel: where.tableLabel, sinceMs: now });
     return tabId;
   });
+  await tabCheckNo(tabId);
+  return tabId;
 }
 
-// Saboy (olib ketish): stolga bog'lanmagan hisob, xizmat foizi yo'q
-export async function openSaboyTab(actor, label) {
+// Saboy (olib ketish): stolga bog'lanmagan hisob, xizmat foizi yo'q. Nomi — chek raqami bilan: "Saboy #7"
+export async function openSaboyTab(actor) {
   const db = await needDb();
   const tabId = newId();
   const now = Date.now();
+  const number = await newCheckNo();
   await db.collection('tabs').doc(tabId).set({
-    status: 'open', kind: 'saboy', tableIds: [], tableLabels: [label], hall: '',
+    status: 'open', kind: 'saboy', number, tableIds: [], tableLabels: [`Saboy #${number}`], hall: '',
     customerId: '', customerName: '', customerPhone: '', staffOpened: true, openedByName: actor.name,
     waiterId: actor.role === 'waiter' ? actor.id : '', waiterName: actor.role === 'waiter' ? actor.name : '',
     servicePct: 0, openedAtMs: now, updatedAtMs: now,
@@ -132,15 +174,17 @@ export async function openSplitTab(parentId, actor) {
   const splitNo = Math.max(1, ...siblings.docs.map((d) => d.data().splitNo || 1)) + 1;
   const id = newId();
   const now = Date.now();
+  const number = await newCheckNo();
   await db.collection('tabs').doc(id).set({
-    status: 'open', kind: tab.kind === 'saboy' ? 'saboy' : 'split', parentId: rootId, splitNo,
+    status: 'open', kind: tab.kind === 'saboy' ? 'saboy' : 'split', parentId: rootId, splitNo, number,
     tableIds: [], tableLabels: tab.tableLabels || [], hall: tab.hall || '',
     customerId: '', customerName: tab.customerName || '', customerPhone: tab.customerPhone || '', staffOpened: true, openedByName: actor.name || '',
     waiterId: tab.waiterId || '', waiterName: tab.waiterName || '', servicePct: tab.servicePct || 0,
     ...(tab.discount?.type === 'pct' ? { discount: tab.discount } : {}),
     openedAtMs: now, updatedAtMs: now,
   });
-  return { id, splitNo };
+  await addTabLog(parentId, actor, 'split', `Hisob bo‘lindi: ${splitNo}-chek (#${number}) ochildi`);
+  return { id, splitNo, number };
 }
 
 /* ── ko'rinishlar ── */
@@ -180,21 +224,26 @@ export function tabTotals(tab, orders) {
 }
 
 const roundView = (o) => ({
-  id: o.id, number: o.number, status: o.status, items: liveItems(o.items), voided: voidedItems(o.items), moved: movedItems(o.items), total: o.total, comment: o.comment || '',
+  id: o.id, number: o.number, checkNo: o.checkNo || 0, status: o.status, items: liveItems(o.items), voided: voidedItems(o.items), moved: movedItems(o.items), total: o.total, comment: o.comment || '',
   createdAt: o.createdAtMs ? new Date(o.createdAtMs).toISOString() : '', acceptedByName: o.acceptedByName || '',
   takeaway: Boolean(o.takeaway), byStaff: Boolean(o.byStaff),
 });
 
 export function tabView(id, tab, orders, { staff = false } = {}) {
   return {
-    id, status: tab.status, kind: tab.kind || 'table', tableLabel: `${(tab.tableLabels || []).join(' + ')}${tab.splitNo ? ` · ${tab.splitNo}-chek` : ''}`, tableIds: tab.tableIds || [], hall: tab.hall || '',
+    id, number: tab.number || 0, status: tab.status, kind: tab.kind || 'table', tableLabel: `${(tab.tableLabels || []).join(' + ')}${tab.splitNo ? ` · ${tab.splitNo}-chek` : ''}`, tableIds: tab.tableIds || [], hall: tab.hall || '',
     ...(tab.splitNo ? { splitNo: tab.splitNo, parentId: tab.parentId || '' } : {}),
-    servicePct: tab.servicePct || 0, ...tabTotals(tab, orders),
+    servicePct: tab.servicePct || 0, guests: tab.guests || 0, note: tab.note || '', ...tabTotals(tab, orders),
     discount: tab.discount ? { type: tab.discount.type, value: tab.discount.value, reason: tab.discount.reason || '', byName: tab.discount.byName || '' } : null,
     rounds: orders.map(roundView), openedAt: new Date(tab.openedAtMs).toISOString(),
     closedAt: tab.closedAtMs ? new Date(tab.closedAtMs).toISOString() : '',
     waiterName: tab.waiterName || '', call: tab.status === 'open' ? callView(tab.call) : null,
-    ...(staff ? { waiterId: tab.waiterId || '', customerName: tab.customerName || '', customerPhone: tab.customerPhone || '', closedByName: tab.closedByName || '', mergedInto: tab.mergedInto || '', payment: tab.payment || null, shiftId: tab.shiftId || '', movedFrom: tab.movedFrom || '', billPrintedAt: tab.billPrintedAtMs ? new Date(tab.billPrintedAtMs).toISOString() : '' } : {}),
+    ...(staff ? {
+      waiterId: tab.waiterId || '', customerName: tab.customerName || '', customerPhone: tab.customerPhone || '', closedByName: tab.closedByName || '', mergedInto: tab.mergedInto || '', payment: tab.payment || null, shiftId: tab.shiftId || '', movedFrom: tab.movedFrom || '', billPrintedAt: tab.billPrintedAtMs ? new Date(tab.billPrintedAtMs).toISOString() : '',
+      cancelled: tab.cancelledAtMs ? { at: new Date(tab.cancelledAtMs).toISOString(), reason: tab.cancelReason || '', byName: tab.cancelledByName || '', sum: tab.cancelledSum || 0 } : null,
+      log: (tab.log || []).map((l) => ({ at: new Date(l.atMs).toISOString(), byName: l.byName || '', kind: l.kind || '', text: l.text || '' })),
+      reopens: (tab.reopens || []).map((r) => ({ at: new Date(r.atMs).toISOString(), byName: r.byName || '', reason: r.reason || '', total: r.total || 0, payment: r.payment ? { label: r.payment.label || '', amount: r.payment.amount || 0 } : null, cancelled: Boolean(r.cancelled) })),
+    } : {}),
   };
 }
 
@@ -358,53 +407,131 @@ export async function closeTab(id, actor, { payment: rawPayment } = {}) {
     await db.collection('orders').doc(o.id).update({ status: 'bekor', rejectReason: 'Stol yopildi', updatedAtMs: Date.now() });
   }
   const now = Date.now();
-  await ref.update({ status: 'closed', closedAtMs: now, closedDay: dayOf(now), updatedAtMs: now, closedByName: actor.name, closedById: actor.id || '', ...tabTotals(tab, orders), ...(payment ? { payment } : {}), ...(shiftId ? { shiftId } : {}) });
+  const totals = tabTotals(tab, orders);
+  await ref.update({
+    status: 'closed', closedAtMs: now, closedDay: dayOf(now), updatedAtMs: now, closedByName: actor.name, closedById: actor.id || '', ...totals, ...(payment ? { payment } : {}), ...(shiftId ? { shiftId } : {}),
+    log: logOf(tab, actor, 'close', payment ? `Yopildi · ${payment.label || ''} · ${totals.total || 0} so‘m` : 'To‘lovsiz yopildi (mijoz ketdi)'),
+  });
   // Hisob yopildi: buyurtmalar ofitsiant va mijoz ro'yxatidan yo'qoladi, faqat kassada qoladi
   for (const o of orders) await db.collection('orders').doc(o.id).update({ tabClosedAtMs: now }).catch(() => {});
   await freeTables(db, id, tab.tableIds || []);
   return tabView(id, { ...tab, status: 'closed', closedAtMs: now, closedByName: actor.name, ...(payment ? { payment } : {}), ...(shiftId ? { shiftId } : {}) }, await tabOrders(db, id), { staff: true });
 }
 
+// Yopilgan (yoki o'chirilgan) hisobni qayta ochish — xato yopilganda. To'lov bekor qilinadi (smenadan chiqadi),
+// stol yana band bo'ladi (bo'sh bo'lsa; band bo'lsa — hisob stolsiz ochiladi, keyin "Birlashtirish"/"Ko'chirish").
+// Bo'lmaydi: yopilgan smena (Z hisobot chiqqan), Click orqali yechilgan pul, to'lovi olingan qarz.
+export async function reopenTabState(id, actor, { reason }) {
+  const db = await needDb();
+  const { ref, tab } = await loadTab(db, id);
+  if (tab.status === 'merged') throw new AppError(409, 'Bu hisob boshqa hisobga qo‘shilgan — o‘sha hisobni oching.');
+  if (tab.status !== 'closed') throw new AppError(409, 'Bu hisob ochiq.');
+  if (tab.shiftId) {
+    const sh = await db.collection('shifts').doc(tab.shiftId).get();
+    if (sh.exists && sh.data().status === 'closed') throw new AppError(409, `Bu hisob yopilgan smenaga tegishli (${sh.data().number ? `${sh.data().number}-smena, ` : ''}Z hisobot chiqqan) — qayta ochib bo‘lmaydi.`);
+  }
+  const p = tab.payment || null;
+  if (p?.ref) throw new AppError(409, 'Click (QR) orqali pul yechilgan — qayta ochib bo‘lmaydi. Pulni Click kabinetida qaytaring.');
+  const debtRef = p?.debt?.id ? db.collection('debts').doc(String(p.debt.id)) : null;
+  if (debtRef) {
+    const d = await debtRef.get();
+    if (d.exists && (d.data().paid || 0) > 0) throw new AppError(409, 'Bu hisobning qarzidan to‘lov olingan — qayta ochib bo‘lmaydi.');
+  }
+  const now = Date.now();
+  if (debtRef) await debtRef.update({ status: 'bekor', left: 0, voidedAtMs: now, voidReason: 'Hisob qayta ochildi', voidedByName: actor.name || '' }).catch(() => {});
+  // stollar: bo'sh bo'lsa — yana shu hisobniki
+  const keep = [];
+  const busy = [];
+  for (const [i, k] of (tab.tableIds || []).entries()) {
+    const label = (tab.tableLabels || [])[i] || '';
+    const took = await db.runTransaction(async (t) => {
+      const sref = db.collection('table_state').doc(k);
+      const s = await t.get(sref);
+      if (s.exists && s.data().tabId !== id) return false;
+      t.set(sref, { tabId: id, customerId: '', tableLabel: label, sinceMs: now });
+      return true;
+    });
+    if (took) keep.push(k);
+    else busy.push(label || k);
+  }
+  const entry = { atMs: now, byId: actor.id || '', byName: actor.name || '', reason, payment: p, total: tab.total || 0, closedAtMs: tab.closedAtMs || 0, closedByName: tab.closedByName || '', cancelled: Boolean(tab.cancelledAtMs) };
+  await ref.update({
+    status: 'open', closedAtMs: 0, closedDay: '', closedByName: '', closedById: '', payment: null, shiftId: '', tableIds: keep, updatedAtMs: now,
+    cancelledAtMs: 0, cancelReason: '', cancelledByName: '', cancelledSum: 0, reopens: [...(tab.reopens || []), entry].slice(-20),
+    log: logOf(tab, actor, 'reopen', `Qayta ochildi · ${reason}${p ? ` · bekor qilingan to‘lov ${p.amount || 0} so‘m (${p.label || ''})` : ''}`),
+  });
+  for (const o of await tabOrders(db, id)) await db.collection('orders').doc(o.id).update({ tabClosedAtMs: 0 }).catch(() => {});
+  if (!tab.number) await tabCheckNo(id);
+  return { busy, payment: p, wasCancelled: Boolean(tab.cancelledAtMs), cancelledAtMs: tab.cancelledAtMs || 0, cancelReason: tab.cancelReason || '', label: (tab.tableLabels || []).join(' + '), number: tab.number || 0 };
+}
+
 // Ikki stolni bitta hisob qilish: manba hisobidagi buyurtmalar va stollar maqsad hisobga o'tadi
-export async function mergeTabs(targetId, sourceId) {
+export async function mergeTabs(targetId, sourceId, actor = null) {
   if (targetId === sourceId) throw new AppError(400, 'Boshqa hisobni tanlang.');
   const db = await needDb();
   const a = await loadTab(db, targetId);
   const b = await loadTab(db, sourceId);
   if (a.tab.status !== 'open' || b.tab.status !== 'open') throw new AppError(409, 'Faqat ochiq hisoblarni birlashtirish mumkin.');
-  for (const o of await tabOrders(db, sourceId)) await db.collection('orders').doc(o.id).update({ tabId: targetId });
+  const targetNo = a.tab.number || (await tabCheckNo(targetId));
+  for (const o of await tabOrders(db, sourceId)) await db.collection('orders').doc(o.id).update({ tabId: targetId, checkNo: targetNo });
   for (const k of b.tab.tableIds || []) await db.collection('table_state').doc(k).set({ tabId: targetId, customerId: a.tab.customerId, tableLabel: (a.tab.tableLabels || [])[0] || '', sinceMs: Date.now() });
   const now = Date.now();
-  await a.ref.update({ tableIds: [...(a.tab.tableIds || []), ...(b.tab.tableIds || [])], tableLabels: [...(a.tab.tableLabels || []), ...(b.tab.tableLabels || [])], updatedAtMs: now });
-  await b.ref.update({ status: 'merged', mergedInto: targetId, closedAtMs: now, updatedAtMs: now });
+  const bLabel = (b.tab.tableLabels || []).join(' + ') || 'hisob';
+  // stol nomlari: faqat stoli bor hisobniki qo'shiladi (bo'lingan chek / saboyning stoli yo'q — "Stol 5 + Stol 1" bo'lib qolmasin),
+  // bir stol ikki marta yozilmaydi ("Stol 1 + Stol 1")
+  const bLabels = (b.tab.tableIds || []).length ? b.tab.tableLabels || [] : [];
+  await a.ref.update({ tableIds: [...new Set([...(a.tab.tableIds || []), ...(b.tab.tableIds || [])])], tableLabels: [...new Set([...(a.tab.tableLabels || []), ...bLabels])], updatedAtMs: now, log: logOf(a.tab, actor, 'merge', `${bLabel} (#${b.tab.number || '—'}) shu hisobga qo‘shildi`) });
+  await b.ref.update({ status: 'merged', mergedInto: targetId, closedAtMs: now, updatedAtMs: now, log: logOf(b.tab, actor, 'merge', `${(a.tab.tableLabels || []).join(' + ')} (#${a.tab.number || '—'}) hisobiga qo‘shildi`) });
   return getTabForStaff(targetId);
 }
 
-export async function setTabWaiter(id, staff) {
+export async function setTabWaiter(id, staff, actor = null) {
   const db = await needDb();
   const { ref, tab } = await loadTab(db, id);
   if (tab.status !== 'open') throw new AppError(409, 'Hisob yopilgan.');
-  await ref.update({ waiterId: staff.id, waiterName: staff.name, updatedAtMs: Date.now() });
+  await ref.update({ waiterId: staff.id, waiterName: staff.name, updatedAtMs: Date.now(), log: logOf(tab, actor, 'waiter', `Ofitsiant: ${tab.waiterName || '—'} → ${staff.name}`) });
   return getTabForStaff(id);
 }
 
-export async function setTabService(id, pct) {
+export async function setTabService(id, pct, actor = null) {
   const n = Number(pct);
   if (!Number.isFinite(n) || n < 0 || n > 50) throw new AppError(400, 'Xizmat foizi 0–50 oralig‘ida bo‘lsin.');
   const db = await needDb();
   const { ref, tab } = await loadTab(db, id);
   if (tab.status !== 'open') throw new AppError(409, 'Hisob yopilgan.');
-  await ref.update({ servicePct: Math.round(n * 10) / 10, updatedAtMs: Date.now() });
+  if (tab.kind === 'saboy') throw new AppError(409, 'Saboyga xizmat haqi olinmaydi.');
+  const v = Math.round(n * 10) / 10;
+  await ref.update({ servicePct: v, updatedAtMs: Date.now(), log: logOf(tab, actor, 'service', `Xizmat foizi: ${tab.servicePct || 0}% → ${v}%`) });
   return getTabForStaff(id);
 }
 
-// Birinchi qabul qilgan ofitsiant — stol ofitsianti (kassir keyin almashtira oladi)
+// Birinchi qabul qilgan ofitsiant — stol ofitsianti (kassir keyin almashtira oladi). Kassir stol egasi bo'lmaydi.
 export async function noteTabActivity(tabId, actor) {
   const db = await needDb();
   const snap = await db.collection('tabs').doc(tabId).get();
   if (!snap.exists) return;
   const t = snap.data();
-  await snap.ref.update({ updatedAtMs: Date.now(), ...(!t.waiterId && actor && !actor.admin ? { waiterId: actor.id, waiterName: actor.name } : {}) });
+  await snap.ref.update({ updatedAtMs: Date.now(), ...(!t.waiterId && actor && !actor.admin && actor.role !== 'cashier' ? { waiterId: actor.id, waiterName: actor.name } : {}) });
+}
+
+// Ofitsiant faqat o'z stoliga (yoki hali hech kim qaramagan stolga) kiradi — boshqasining hisobiga emas.
+// Kassir va "boshqa stollar" ruxsati borlar tekshirilmaydi (api.js).
+export async function assertTabOwner(tabId, actor) {
+  if (!tabId) return;
+  const db = await needDb();
+  const snap = await db.collection('tabs').doc(String(tabId)).get();
+  if (!snap.exists) return;
+  const t = snap.data();
+  if (t.waiterId && t.waiterId !== actor.id) {
+    throw Object.assign(new AppError(409, `Bu stolga ${t.waiterName || 'boshqa ofitsiant'} qarayapti. Kerak bo‘lsa kassir stolni sizga o‘tkazadi.`), { code: 'tab-other' });
+  }
+}
+
+/** Ochiq hisoblarning ofitsiantlari: { tabId: waiterId } (ofitsiant ro'yxatini filtrlash uchun) */
+export async function tabWaiters(db, ids) {
+  const uniq = [...new Set(ids.filter(Boolean))];
+  const snaps = await Promise.all(uniq.map((id) => db.collection('tabs').doc(id).get().catch(() => null)));
+  return Object.fromEntries(snaps.filter((x) => x?.exists).map((x) => [x.id, x.data().waiterId || '']));
 }
 
 // Chegirma: foiz (0–100) yoki summa. value 0 — chegirmani olib tashlash. Sabab majburiy.
@@ -416,12 +543,104 @@ export async function setTabDiscount(id, body, actor) {
   const value = Math.round(Number(String(body?.value ?? '').replace(/\s/g, '').replace(',', '.')) * (type === 'pct' ? 10 : 1)) / (type === 'pct' ? 10 : 1);
   if (!Number.isFinite(value) || value < 0 || (type === 'pct' && value > 100) || value > 1e9) throw new AppError(400, type === 'pct' ? 'Chegirma 0–100% oralig‘ida bo‘lsin.' : 'Chegirma summasi noto‘g‘ri.');
   if (!value) {
-    await ref.update({ discount: null, updatedAtMs: Date.now() });
+    await ref.update({ discount: null, updatedAtMs: Date.now(), log: logOf(tab, actor, 'discount', 'Chegirma olib tashlandi') });
     return getTabForStaff(id);
   }
   const reason = str(body?.reason, 120);
   if (!reason) throw new AppError(400, 'Chegirma sababini yozing (masalan: doimiy mijoz, tug‘ilgan kun).');
-  await ref.update({ discount: { type, value, reason, byId: actor.id || '', byName: actor.name || '', atMs: Date.now() }, updatedAtMs: Date.now() });
+  await ref.update({ discount: { type, value, reason, byId: actor.id || '', byName: actor.name || '', atMs: Date.now() }, updatedAtMs: Date.now(), log: logOf(tab, actor, 'discount', `Chegirma ${value}${type === 'pct' ? '%' : ' so‘m'} · ${reason}`) });
+  return getTabForStaff(id);
+}
+
+/* ── ofitsiant "Amallar" menyusi: mehmonlar soni, chekka izoh, mijoz, buyurtma turi ── */
+async function openTabOf(id) {
+  const db = await needDb();
+  const t = await loadTab(db, id);
+  if (t.tab.status !== 'open') throw new AppError(409, 'Hisob yopilgan.');
+  return { db, ...t };
+}
+
+export async function setTabGuests(id, n, actor) {
+  const v = Math.round(Number(n));
+  if (!Number.isFinite(v) || v < 1 || v > 200) throw new AppError(400, 'Mehmonlar soni 1 dan 200 gacha bo‘lsin.');
+  const { ref, tab } = await openTabOf(id);
+  await ref.update({ guests: v, updatedAtMs: Date.now(), log: logOf(tab, actor, 'guests', `Mehmonlar: ${tab.guests || '—'} → ${v} kishi`) });
+  return getTabForStaff(id);
+}
+
+// Chekka izoh: hisob va to'lov chekida chiqadi (masalan: "Tug‘ilgan kun", "Firma hisobiga")
+export async function setTabNote(id, text, actor) {
+  const note = str(text, 200);
+  const { ref, tab } = await openTabOf(id);
+  await ref.update({ note, updatedAtMs: Date.now(), log: logOf(tab, actor, 'note', note ? `Chekka izoh: ${note}` : 'Chekdagi izoh olib tashlandi') });
+  return getTabForStaff(id);
+}
+
+// Mijozni hisobga biriktirish (ism, telefon) — chekda va qarz yozishda ko'rinadi
+export async function setTabCustomer(id, { name, phone } = {}, actor) {
+  const nm = str(name, 60);
+  const digits = String(phone || '').replace(/\D/g, '');
+  const ph = !digits ? '' : digits.length === 9 ? `+998${digits}` : digits.length === 12 && digits.startsWith('998') ? `+${digits}` : null;
+  if (ph === null) throw new AppError(400, 'Telefon raqami noto‘g‘ri (masalan: 90 123 45 67).');
+  const { ref, tab } = await openTabOf(id);
+  await ref.update({ customerName: nm, customerPhone: ph, updatedAtMs: Date.now(), log: logOf(tab, actor, 'customer', nm || ph ? `Mijoz: ${[nm, ph].filter(Boolean).join(' · ')}` : 'Mijoz olib tashlandi') });
+  return getTabForStaff(id);
+}
+
+// Buyurtma turi: zal ↔ saboy (olib ketish). Zaldan saboyga — stol bo'shaydi, xizmat foizi 0;
+// saboydan zalga — bo'sh stol tanlanadi, o'sha zalning xizmat foizi qo'yiladi. Buyurtmalar ham yangilanadi.
+export async function setTabType(id, type, actor, where = null) {
+  const { db, ref, tab } = await openTabOf(id);
+  if (tab.kind === 'split') throw new AppError(409, 'Bo‘lingan chekning turini o‘zgartirib bo‘lmaydi — asosiy chekni o‘zgartiring.');
+  const now = Date.now();
+  const orders = await tabOrders(db, id);
+  if (type === 'saboy') {
+    if (tab.kind === 'saboy') throw new AppError(409, 'Bu hisob allaqachon saboy.');
+    const number = tab.number || (await tabCheckNo(id));
+    const label = `Saboy #${number}`;
+    const from = (tab.tableLabels || []).join(' + ');
+    await freeTables(db, id, tab.tableIds || []);
+    await ref.update({ kind: 'saboy', tableIds: [], tableLabels: [label], hall: '', servicePct: 0, movedFrom: from, updatedAtMs: now, log: logOf(tab, actor, 'type', `Buyurtma turi: zal (${from}) → saboy`) });
+    for (const o of orders) await db.collection('orders').doc(o.id).update({ mode: 'saboy', takeaway: true, table: '', tableLabel: label, tableHall: '' }).catch(() => {});
+  } else {
+    if (tab.kind !== 'saboy') throw new AppError(409, 'Bu hisob allaqachon zalda.');
+    if (!where) throw new AppError(400, 'Qaysi stolga o‘tirishini tanlang.');
+    const key = stateKey(where);
+    await db.runTransaction(async (t) => {
+      const sref = db.collection('table_state').doc(key);
+      const s = await t.get(sref);
+      if (s.exists && s.data().tabId !== id) throw new AppError(409, `${where.tableLabel} band. Bo‘sh stolni tanlang yoki “Birlashtirish”dan foydalaning.`);
+      t.set(sref, { tabId: id, customerId: tab.customerId || '', tableLabel: where.tableLabel, sinceMs: now });
+    });
+    const pct = pctFor(await getServiceConfig(), where);
+    await ref.update({ kind: 'table', tableIds: [key], tableLabels: [where.tableLabel], hall: where.tableHall || '', servicePct: pct, updatedAtMs: now, log: logOf(tab, actor, 'type', `Buyurtma turi: saboy → zal (${where.tableLabel})`) });
+    for (const o of orders) {
+      await db.collection('orders').doc(o.id).update({ mode: 'table', takeaway: false, table: where.table, tableLabel: where.tableLabel, tableHall: where.tableHall || '', ...(where.misonTableId !== undefined ? { misonTableId: where.misonTableId } : {}) }).catch(() => {});
+    }
+  }
+  return { tab: await getTabForStaff(id), misonOrders: orders.filter((o) => o.status === 'qabul' && o.misonOrderId).length };
+}
+
+// Bo'lingan chekni stolga bog'lash (boshqa stolga ajratish): bo'sh stol — shu chek o'sha stolniki bo'ladi
+export async function bindTabToTable(id, where, actor) {
+  const { db, ref, tab } = await openTabOf(id);
+  const key = stateKey(where);
+  const now = Date.now();
+  await db.runTransaction(async (t) => {
+    const sref = db.collection('table_state').doc(key);
+    const s = await t.get(sref);
+    if (s.exists && s.data().tabId !== id) throw new AppError(409, `${where.tableLabel} band.`);
+    t.set(sref, { tabId: id, customerId: '', tableLabel: where.tableLabel, sinceMs: now });
+  });
+  const pct = pctFor(await getServiceConfig(), where);
+  const { parentId, splitNo, ...rest } = tab;
+  await ref.set({
+    ...rest, kind: 'table', tableIds: [key], tableLabels: [where.tableLabel], hall: where.tableHall || '', servicePct: pct, updatedAtMs: now,
+    log: logOf(tab, actor, 'move', `Boshqa stoldan ajratildi → ${where.tableLabel}`),
+  });
+  for (const o of await tabOrders(db, id)) {
+    await db.collection('orders').doc(o.id).update({ mode: 'table', table: where.table, tableLabel: where.tableLabel, tableHall: where.tableHall || '', ...(where.misonTableId !== undefined ? { misonTableId: where.misonTableId } : {}) }).catch(() => {});
+  }
   return getTabForStaff(id);
 }
 
@@ -441,7 +660,7 @@ export async function moveTab(id, where, actor) {
   });
   const from = (tab.tableLabels || []).join(' + ');
   await freeTables(db, id, (tab.tableIds || []).filter((k) => k !== key));
-  await ref.update({ tableIds: [key], tableLabels: [where.tableLabel], hall: where.tableHall || '', movedFrom: from, movedByName: actor.name || '', updatedAtMs: Date.now() });
+  await ref.update({ tableIds: [key], tableLabels: [where.tableLabel], hall: where.tableHall || '', movedFrom: from, movedByName: actor.name || '', updatedAtMs: Date.now(), log: logOf(tab, actor, 'move', `Stol: ${from} → ${where.tableLabel}`) });
   const orders = await tabOrders(db, id);
   for (const o of orders) {
     await db.collection('orders').doc(o.id).update({ table: where.table, tableLabel: where.tableLabel, tableHall: where.tableHall || '', ...(where.misonTableId !== undefined ? { misonTableId: where.misonTableId } : {}) }).catch(() => {});

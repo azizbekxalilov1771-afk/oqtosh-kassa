@@ -118,3 +118,7 @@
 .ow-ai-name small { color: var(--muted); font-size: 12.5px; }
 .ow-ai-rank strong { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .ow-ai-weak { margin: 0; }
+/* tor telefonda (360px) sana oralig'i ekranga sig'sin */
+.ow-range { max-width: 100%; }
+.ow-range input { min-width: 0; flex: 1 1 0; }
+@media (max-width: 400px) { .ow-range input { width: auto; padding: 4px 6px; font-size: 13px; } }

@@ -2,12 +2,15 @@ import { $, el, api, formatPrice, phoneHref, applyInfo, modsLine } from './commo
 import { mountPinLogin } from './pinlogin.js';
 import { offlineScreen } from './offline.js';
 import { setPerms, can, homeFor } from './perms.js';
-import { floorLayout } from './floor.js';
+import { floorLayout, numTile } from './floor.js';
 import { alertNew, soundToggle, newItemsWatcher } from './alerts.js';
-import { openScanner, scannerSupported } from './scanner.js';
+import { openScanner, scannerSupported, prewarmScanner } from './scanner.js';
 import { billCard, qtyText, STATUS_CLASS, fmtTime } from './bill.js';
 import { noteInfo, printButton, kitchenControl } from './printagent.js';
 import { openPos } from './posorder.js';
+import { qtyEditDialog } from './qtyedit.js';
+import { openTabActions } from './tabactions.js';
+import { voidItemDialog } from './voiditem.js';
 import { listenPulse, onPulse, withP, nextDelay } from './livepulse.js';
 
 // Ofitsiant sahifasi: Hozirgi (yangi + jarayondagi) · Stollar (band/bo'sh, hisob, "Mijoz ketdi") · Barchasi · Profil.
@@ -53,6 +56,7 @@ function stopView() {
 /* ───────── Umumiy kuzatuv: yangi buyurtmalar (har 12 soniyada) ───────── */
 const watch = newItemsWatcher();
 const callWatch = newItemsWatcher();
+const readyWatch = newItemsWatcher(); // oshxona "tayyor" degan buyurtmalar
 let pollTimer = null;
 const listeners = new Set();
 async function poll() {
@@ -70,6 +74,11 @@ async function poll() {
     callWatch(live.calls.map((c) => `${c.tabId}@${c.at}`), (keys) => {
       const c = live.calls.find((x) => `${x.tabId}@${x.at}` === keys[0]);
       alertNew(c ? c.tableLabel : 'Chaqiruv', c ? c.label : '');
+    });
+    const ready = r.items.filter((o) => o.status === 'qabul' && o.kitchenReady?.length);
+    readyWatch(ready.map((o) => `${o.id}:${o.kitchenReady.length}`), (keys) => {
+      const o = ready.find((x) => `${x.id}:${x.kitchenReady.length}` === keys[0]);
+      alertNew(keys.length > 1 ? `${keys.length} ta buyurtma tayyor` : '🍳 Taom tayyor', o ? `${tableOf(o)} — olib keting` : '');
     });
     const pending = r.items.filter((o) => o.status === 'yangi');
     watch(pending.map((o) => o.id), (ids) => {
@@ -116,6 +125,9 @@ async function viewOrder(id, token = '') {
     err.textContent = t;
     err.hidden = false;
   };
+  // qabul qilingan buyurtmada taom sonini / og'irligini to'g'irlash
+  const editable = order.status === 'qabul' && !order.payment && can('order.edit');
+  const removable = order.status === 'qabul' && !order.payment && can('order.void');
   const blocks = [
     backBtn(),
     el('div', { className: 'order-head reveal' },
@@ -124,7 +136,22 @@ async function viewOrder(id, token = '') {
       el('p', { className: 'muted', textContent: `${ago(order.createdAt)} · ${order.customerName || 'Mijoz'}` },
         order.customerPhone ? el('span', {}, ' · ', el('a', { href: phoneHref(order.customerPhone), textContent: order.customerPhone })) : '')),
     el('ul', { className: 'order-lines big' }, order.items.map((i) => el('li', {},
-      el('span', {}, `${qtyText(i)} ${i.name}`, i.mods?.length ? el('small', { className: 'line-mods', textContent: modsLine(i.mods) }) : '', i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : ''), el('span', { textContent: formatPrice(i.sum) })))),
+      el('span', {}, `${qtyText(i)} ${i.name}`, i.mods?.length ? el('small', { className: 'line-mods', textContent: modsLine(i.mods) }) : '', i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : ''),
+      el('span', { className: 'line-right' }, el('span', { textContent: formatPrice(i.sum) }),
+        editable ? el('button', { type: 'button', className: 'line-edit', ariaLabel: `${i.name} — ${i.unit === 'kg' ? 'og‘irligini' : 'sonini'} o‘zgartirish`, title: i.unit === 'kg' ? 'Og‘irligini o‘zgartirish' : 'Sonini o‘zgartirish', textContent: i.unit === 'kg' ? '⚖' : '✎', onclick: async () => {
+          const r = await qtyEditDialog(order, i);
+          if (!r) return;
+          poll();
+          viewOrder(order.id);
+        } }) : '',
+        removable ? el('button', { type: 'button', className: 'line-edit line-del', ariaLabel: `${i.name} — o‘chirish`, title: 'O‘chirish', textContent: '🗑', onclick: async () => {
+          const r = await voidItemDialog(order, i);
+          if (!r) return;
+          poll();
+          if (r.misonOpen) alert('Taom o‘chirildi. Mison kassasida ham shu taomni olib tashlang.');
+          viewOrder(order.id);
+        } }) : '')))),
+    editable || removable ? el('p', { className: 'muted small', textContent: [editable ? 'Soni yoki og‘irligi o‘zgarsa — ✎ / ⚖' : '', removable ? 'o‘chirish — 🗑' : ''].filter(Boolean).join(', ') + ' ni bosing.' }) : '',
     el('div', { className: 'cart-total' }, el('span', { textContent: 'Jami' }), el('strong', { textContent: formatPrice(order.total) })),
     order.comment ? el('p', { className: 'notice', textContent: `Izoh: ${order.comment}` }) : '',
   ];
@@ -229,20 +256,88 @@ async function viewTab(id) {
     poll();
     viewTab(tab.id);
   };
-  const addBtns = tab.status === 'open' && can('order.create') ? el('div', { className: 'add-row' },
-    el('button', { type: 'button', className: 'btn btn-wide', textContent: '+ Buyurtma qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · qo‘shimcha`, target: 'tab', tabId: tab.id, allowTakeaway: tab.kind !== 'saboy', onDone: after }) }),
-    tab.kind !== 'saboy' ? el('button', { type: 'button', className: 'btn btn-ghost btn-wide', textContent: '🥡 Saboy qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · saboy`, target: 'tab', tabId: tab.id, takeaway: true, allowTakeaway: true, onDone: after }) }) : '') : '';
+  // "⋮ Amallar": stol №, mehmonlar, ofitsiant, zal/saboy, tarix, ajratish, birlashtirish, stop-list, mijoz, chegirma, izohlar
+  const me = `tg:${profile?.id}`;
+  const changed = (r, action, closePos = null) => {
+    poll();
+    // stol boshqa ofitsiantga o'tdi — endi bu stolga kira olmaydi
+    if (action === 'waiter' && r.tab?.waiterId !== me && !can('table.others') && !can('page.kassa')) {
+      closePos?.();
+      return goTab('stollar');
+    }
+    viewTab(action === 'split' && !closePos ? r.tab.id : tab.id);
+  };
+  const actions = (start = '') => openTabActions(tab, { meId: me, start, onChanged: (r, a) => changed(r, a) });
+  // buyurtma yozish oynasidan: hisobning eng so'nggi holati bilan ochiladi
+  const posActions = async ({ close, start = '' }) => {
+    try {
+      const { tab: fresh } = await api(`/api/staff/tabs/${encodeURIComponent(tab.id)}`);
+      openTabActions(fresh, { meId: me, start, onChanged: (r, a) => changed(r, a, close) });
+    } catch (e) {
+      alert(e.message);
+    }
+  };
+  const isOpen = tab.status === 'open';
+  // kompyuter/planshetda buyurtma oynasi chapda hisobdagi taomlarni ham ko'rsatadi (Mison kabi)
+  const posInfo = { sent: tab.rounds, meta: { waiter: tab.waiterName || profile?.name || '', time: fmtTime(tab.openedAt), guests: tab.guests || 0, total: tab.total } };
+  const addBtns = isOpen && can('order.create') ? el('div', { className: 'add-row' },
+    el('button', { type: 'button', className: 'btn btn-wide', textContent: '+ Buyurtma qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · qo‘shimcha`, target: 'tab', tabId: tab.id, allowTakeaway: tab.kind !== 'saboy', onDone: after, onActions: posActions, ...posInfo }) }),
+    tab.kind !== 'saboy' ? el('button', { type: 'button', className: 'btn btn-ghost btn-wide', textContent: '🥡 Saboy qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · saboy`, target: 'tab', tabId: tab.id, takeaway: true, allowTakeaway: true, onDone: after, onActions: posActions, ...posInfo }) }) : '') : '';
+  // rasmdagi pastki panel kabi: Amallar · Oshxonaga izoh · Chekka izoh
+  const hasItems = tab.rounds.some((o) => o.status === 'qabul' && o.items.length);
+  const actBar = el('div', { className: 'ta-bar' },
+    el('button', { type: 'button', className: 'btn ta-bar-main', onclick: () => actions() }, el('b', { textContent: '⋮', ariaHidden: 'true' }), ' Amallar'),
+    isOpen && can('order.create') && hasItems ? el('button', { type: 'button', className: 'btn btn-ghost', textContent: '👨‍🍳 Oshxonaga izoh', onclick: () => actions('kitchen-note') }) : '',
+    isOpen && can('bill.print') ? el('button', { type: 'button', className: 'btn btn-ghost', textContent: '🧾 Chekka izoh', onclick: () => actions('note') }) : '',
+    isOpen && can('order.void') && hasItems ? el('button', { type: 'button', className: 'btn btn-ghost ta-bar-del', textContent: '🗑 Taomni o‘chirish', onclick: () => voidPicker(tab, after) }) : '');
+  const meta = [
+    tab.number ? `Chek #${tab.number}` : '',
+    tab.customerName || (tab.kind === 'saboy' ? 'Olib ketish' : 'Mijoz (QR’siz)'),
+    tab.customerPhone || '',
+    tab.guests ? `👥 ${tab.guests} kishi` : '',
+    `${fmtTime(tab.openedAt)} dan`,
+    tab.waiterName ? `ofitsiant: ${tab.waiterName}` : '',
+  ].filter(Boolean).join(' · ');
   app.replaceChildren(
     backBtn(),
     el('div', { className: 'view-head reveal' }, el('h1', { textContent: tab.tableLabel }),
-      el('p', { className: 'muted', textContent: `${tab.customerName || (tab.kind === 'saboy' ? 'Olib ketish' : 'Mijoz (QR’siz)')}${tab.customerPhone ? ` · ${tab.customerPhone}` : ''} · ${fmtTime(tab.openedAt)} dan${tab.waiterName ? ` · ofitsiant: ${tab.waiterName}` : ''}` })),
+      el('p', { className: 'muted', textContent: meta }),
+      tab.note ? el('p', { className: 'ta-note-line', textContent: `🧾 Chekka izoh: ${tab.note}` }) : ''),
     addBtns,
+    actBar,
     billCard(tab, { onRound: (o) => viewOrder(o.id) }),
     el('div', { className: 'stack-actions' },
       tab.rounds.some((o) => o.status === 'qabul') ? printButton({ tabId: tab.id }) : '',
       tab.status === 'open' ? err : '',
       tab.status !== 'open' ? el('p', { className: 'notice', textContent: `Hisob yopilgan · ${fmtTime(tab.closedAt)}` })
         : tab.kind === 'saboy' ? el('p', { className: 'notice', textContent: 'Saboy — to‘lovni kassa qabul qiladi va yopadi.' }) : can('tab.close') ? closeBtn : ''));
+}
+
+// Yozilgan chekdan taom o'chirish: avval taomni tanlash, keyin nechtasi va sababi
+function voidPicker(tab, after) {
+  const rounds = tab.rounds.filter((o) => o.status === 'qabul' && o.items.length);
+  const dlg = el('dialog', { className: 'k-dlg' });
+  const pick = async (o, i) => {
+    dlg.close();
+    const r = await voidItemDialog(o, i);
+    if (!r) return;
+    if (r.misonOpen) alert('Taom o‘chirildi. Mison kassasida ham shu taomni olib tashlang.');
+    after();
+  };
+  dlg.append(
+    el('div', { className: 'k-dlg-head' }, el('h2', { textContent: `Taomni o‘chirish · ${tab.tableLabel}` }),
+      el('button', { type: 'button', className: 'k-dlg-x', ariaLabel: 'Yopish', textContent: '×', onclick: () => dlg.close() })),
+    el('div', { className: 'k-dlg-body' },
+      el('p', { className: 'muted small', textContent: 'Qaysi taom o‘chiriladi? Keyin nechtasi va sababini tanlaysiz.' }),
+      el('ul', { className: 'void-pick' }, rounds.flatMap((o) => o.items.map((i) => el('li', {},
+        el('button', { type: 'button', className: 'void-pick-row', onclick: () => pick(o, i) },
+          el('span', { className: 'void-pick-qty', textContent: qtyText(i) }),
+          el('span', { className: 'void-pick-name' }, el('b', { textContent: i.name }), el('small', { className: 'muted', textContent: ` · #${o.number}${i.note ? ` · ${i.note}` : ''}` })),
+          el('span', { className: 'void-pick-sum', textContent: formatPrice(i.sum) }),
+          el('span', { className: 'void-pick-x', ariaHidden: 'true', textContent: '🗑' }))))))));
+  dlg.addEventListener('close', () => dlg.remove());
+  document.body.append(dlg);
+  dlg.showModal();
 }
 
 /* ───────── Ro'yxatlar ───────── */
@@ -320,10 +415,21 @@ async function openByCode(text) {
   const { order } = await api(`/api/staff/lookup?number=${encodeURIComponent(n)}`);
   return viewOrder(order.id);
 }
-function scanDialog() {
+// "Skaner" — darrov kamera ochiladi (oraliq oynasiz). Kamera yo'q / ruxsat yo'q / kod topilmadi — qo'lda kiritish oynasi
+function scanStart() {
+  if (!scannerSupported()) return scanDialog();
+  openScanner(async (text) => {
+    try {
+      await openByCode(text);
+    } catch (e) {
+      if (!gate(e)) scanDialog({ error: e.message });
+    }
+  }, { onManual: () => scanDialog(), onFail: (m) => scanDialog({ error: m }), title: 'Mijoz ekranidagi QR kodni ramkaga to‘g‘rilang' });
+}
+function scanDialog({ error = '' } = {}) {
   const dlg = el('dialog', { className: 'pay-dialog scan-dialog' });
-  const code = el('input', { id: 'scan-code', type: 'text', inputMode: 'text', autocomplete: 'off', spellcheck: false, placeholder: 'Buyurtma raqami (masalan 12) yoki QR kod', enterKeyHint: 'go' });
-  const err = el('p', { className: 'form-error', role: 'alert', hidden: true });
+  const code = el('input', { id: 'scan-code', type: 'text', inputMode: 'text', autocomplete: 'off', spellcheck: false, placeholder: 'Buyurtma raqami (masalan 12)', enterKeyHint: 'go' });
+  const err = el('p', { className: 'form-error', role: 'alert', hidden: !error, textContent: error });
   const fail = (m) => {
     err.textContent = m;
     err.hidden = false;
@@ -349,8 +455,12 @@ function scanDialog() {
   dlg.append(
     el('div', { className: 'k-dlg-head' }, el('h2', { textContent: 'Buyurtmani olish' }),
       el('button', { type: 'button', className: 'k-dlg-x', ariaLabel: 'Yopish', textContent: '×', onclick: () => dlg.close() })),
-    scannerSupported() ? el('button', { type: 'button', className: 'btn btn-wide scan-cam', textContent: '📷 Kamera bilan skanerlash', onclick: () => openScanner((text) => go(text)) }) : '',
-    el('p', { className: 'muted small', textContent: scannerSupported() ? 'yoki mijoz ekranidagi kodni yozing (skaner ham shu yerga yozadi):' : 'Mijoz ekranidagi kodni yozing yoki skaner bilan o‘qing:' }),
+    // oyna yopilib, keyin kamera ochiladi — skaner hech qachon oyna ostida qolmaydi
+    scannerSupported() ? el('button', { type: 'button', className: 'btn btn-wide scan-cam', textContent: '📷 Kamera bilan skanerlash', onclick: () => {
+      dlg.close();
+      scanStart();
+    } }) : '',
+    el('p', { className: 'muted small', textContent: scannerSupported() ? 'yoki mijoz ekranidagi buyurtma raqamini yozing:' : 'Mijoz ekranidagi buyurtma raqamini yozing (yoki qo‘l skaneri bilan o‘qing):' }),
     form, err);
   dlg.addEventListener('close', () => dlg.remove());
   document.body.append(dlg);
@@ -383,23 +493,38 @@ function callsBox() {
 
 async function viewTables() {
   const box = el('div', { className: 'floor' });
-  const newOrder = (t) => (can('order.create') ? openPos({ title: `${t.name} · yangi buyurtma`, target: 'table', tableId: t.id, allowTakeaway: true, onDone: (r) => { poll(); viewTab(r.tabId); } }) : alert('Buyurtma kiritishga ruxsatingiz yo‘q.'));
-  const tableBtn = (t) => el('button', {
-    type: 'button', className: `floor-table${t.tab ? ' is-busy' : ''}${t.tab?.billPrinted ? ' is-billed' : ''}${t.tab?.pending ? ' has-pending' : ''}${t.tab?.kind === 'saboy' ? ' is-saboy' : ''}${t.tab && t.tab.waiterId === `tg:${profile?.id}` ? ' is-mine' : ''}`,
-    onclick: () => (t.tab ? viewTab(t.tab.id) : newOrder(t)),
+  const newOrder = (t) => (can('order.create') ? openPos({ title: `${t.name} · yangi buyurtma`, target: 'table', tableId: t.id, allowTakeaway: true, meta: { waiter: profile?.name || '' }, onDone: (r) => { poll(); viewTab(r.tabId); } }) : alert('Buyurtma kiritishga ruxsatingiz yo‘q.'));
+  // boshqa ofitsiant qarayotgan stol — kirib bo'lmaydi (kassir o'tkazadi)
+  const others = (t) => Boolean(t.tab?.waiterId) && t.tab.waiterId !== `tg:${profile?.id}` && !can('table.others');
+  const open = (t) => (others(t) ? alert(`${t.name}ga ${t.tab.waiterName || 'boshqa ofitsiant'} qarayapti. Kerak bo‘lsa kassir stolni sizga o‘tkazadi.`) : t.tab ? viewTab(t.tab.id) : newOrder(t));
+  const flags = (t) => `${t.tab?.billPrinted ? ' is-billed' : ''}${t.tab?.pending ? ' has-pending' : ''}${t.tab?.kind === 'saboy' ? ' is-saboy' : ''}${t.tab && t.tab.waiterId === `tg:${profile?.id}` ? ' is-mine' : ''}${others(t) ? ' is-other' : ''}`;
+  // kompyuter/planshetda (≥900px) — Mison kabi: katta raqam, band stol ko'k, pastida ofitsiant
+  const wide = () => Boolean(window.matchMedia?.('(min-width: 900px)').matches);
+  const tableBtn = (t, hall = '') => (wide() ? numTile(t, {
+    onclick: () => open(t), cls: flags(t), hall,
+    waiter: t.tab ? (t.tab.waiterId === `tg:${profile?.id}` ? 'Siz' : `${others(t) ? '🔒 ' : ''}${t.tab.waiterName || ''}`) : '',
+    title: [hall, t.name, t.tab ? (t.tab.total ? formatPrice(t.tab.total) : 'tasdiqlang') : t.capacity ? `${t.capacity} kishi · + buyurtma` : '+ buyurtma'].filter(Boolean).join(' · '),
+    badges: [
+      t.tab?.kind === 'saboy' ? el('span', { className: 'mt-ico', textContent: '🥡', ariaHidden: 'true' }) : '',
+      t.tab?.call && !t.tab.call.ack ? el('span', { className: 'mt-bell', textContent: t.tab.call.kind === 'bill' ? '🧾' : '🔔', ariaLabel: t.tab.call.label }) : '',
+      t.tab?.pending ? el('span', { className: 'floor-dot', ariaLabel: 'yangi buyurtma bor' }) : '',
+    ],
+  }) : el('button', {
+    type: 'button', className: `floor-table${t.tab ? ' is-busy' : ''}${flags(t)}`,
+    onclick: () => open(t),
   },
   el('span', { className: 'floor-name', textContent: `${t.tab?.kind === 'saboy' ? '🥡 ' : ''}${t.name}` }),
   el('span', { className: 'floor-meta', textContent: t.tab ? (t.tab.total ? formatPrice(t.tab.total) : 'tasdiqlang') : t.capacity ? `${t.capacity} kishi · + buyurtma` : '+ buyurtma' }),
-  t.tab ? el('span', { className: `floor-waiter${t.tab.waiterName ? '' : ' is-none'}`, textContent: t.tab.waiterId === `tg:${profile?.id}` ? '👤 Siz' : t.tab.waiterName ? `👤 ${t.tab.waiterName}` : 'ofitsiant yo‘q' }) : '',
+  t.tab ? el('span', { className: `floor-waiter${t.tab.waiterName ? '' : ' is-none'}`, textContent: t.tab.waiterId === `tg:${profile?.id}` ? '👤 Siz' : t.tab.waiterName ? `${others(t) ? '🔒' : '👤'} ${t.tab.waiterName}` : 'ofitsiant yo‘q' }) : '',
   t.tab?.billPrinted ? el('span', { className: 'floor-billed', textContent: '🧾 chek chiqdi' }) : '',
   t.tab?.pending ? el('span', { className: 'floor-dot', ariaLabel: 'yangi buyurtma bor' }) : '',
-  t.tab?.call && !t.tab.call.ack ? el('span', { className: 'floor-bell', textContent: t.tab.call.kind === 'bill' ? '🧾' : '🔔', ariaLabel: t.tab.call.label }) : '');
+  t.tab?.call && !t.tab.call.ack ? el('span', { className: 'floor-bell', textContent: t.tab.call.kind === 'bill' ? '🧾' : '🔔', ariaLabel: t.tab.call.label }) : ''));
   let data = null;
   const paint = () => {
     if (!data || !box.isConnected) return;
     box.replaceChildren(
       !data.halls.length && !data.loose.length ? el('p', { className: 'empty-line', textContent: 'Stollar hali kiritilmagan va ochiq hisob yo‘q.' })
-        : floorLayout({ data, key: hallKey, tableBtn, onKey: (k) => {
+        : floorLayout({ data, key: hallKey, tableBtn, look: wide() ? 'mison' : 'classic', onKey: (k) => {
           hallKey = k;
           try {
             localStorage.setItem('oq_waiter_hall', k);
@@ -434,7 +559,7 @@ async function viewTables() {
   listeners.add(paintAlerts);
   paintAlerts();
   app.replaceChildren(alerts, el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Stollar' }),
-    can('order.create') ? el('button', { type: 'button', className: 'btn btn-small', textContent: '🥡 Saboy buyurtma', onclick: () => openPos({ title: 'Saboy (olib ketish)', target: 'saboy', onDone: (r) => { poll(); viewTab(r.tabId); } }) }) : ''), box);
+    can('order.create') ? el('button', { type: 'button', className: 'btn btn-small', textContent: '🥡 Saboy buyurtma', onclick: () => openPos({ title: 'Saboy (olib ketish)', target: 'saboy', meta: { waiter: profile?.name || '' }, onDone: (r) => { poll(); viewTab(r.tabId); } }) }) : ''), box);
   box.append(el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
   await load();
 }
@@ -509,7 +634,8 @@ function showLogin() {
   });
 }
 
-$('#scan-top').addEventListener('click', scanDialog);
+$('#scan-top').addEventListener('click', () => scanStart());
+prewarmScanner();
 $('#staff-logout').addEventListener('click', logout);
 
 window.addEventListener('hashchange', () => {

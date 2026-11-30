@@ -1,10 +1,12 @@
 import { env, envNum, AppError } from './env.js';
 import { getConfig } from './config.js';
 import { getRestaurantInfo } from './info.js';
-import { getMenu } from './menu.js';
+import { getMenu, publicMenu } from './menu.js';
 import { getNews } from './news.js';
 
 export const COMPLAINT_TAG = '[[SHIKOYAT]]';
+// Asosiy model band yoki yo'q bo'lsa — navbat bilan shular sinanadi (Groq'da har birining limiti alohida)
+const FALLBACK_MODELS = ['llama-3.3-70b-versatile', 'openai/gpt-oss-20b', 'llama-3.1-8b-instant'];
 
 export function groqConfigured(cfg) {
   return Boolean(cfg.groqApiKey);
@@ -33,25 +35,44 @@ function infoBlock(info, news = []) {
     lines.push(`Filial ${i + 1}${l.name ? ` (${l.name})` : ''}: ${parts.join(', ')}`);
   }
   if (info.orderUrl) add('Buyurtma berish havolasi', info.orderUrl);
+  // saytdan onlayn buyurtma o'chiq bo'lsa — yordamchi mijozni buyurtma sahifasiga yubormasin
+  const online = info.orderingEnabled !== false && (info.tableOrdering === true || info.deliveryOrdering === true);
+  if (!online) lines.push('Onlayn buyurtma: saytdan buyurtma qabul qilinmaydi. Restoranda buyurtmani ofitsiant qabul qiladi; buyurtma yoki yetkazish haqida so‘ralsa — restoranga qo‘ng‘iroq qilishni ayting.');
+  else lines.push(`Onlayn buyurtma: ${[info.deliveryOrdering === true && 'yetkazib berish', info.tableOrdering === true && 'stolga (stol QR orqali)'].filter(Boolean).join(', ')}.`);
   for (const f of info.faq || []) if (f?.q && f?.a) lines.push(`Savol: ${f.q} — Javob: ${f.a}`);
   for (const n of news.slice(0, 5)) lines.push(`Yangilik${n.date ? ` (${n.date})` : ''}: ${n.title}. ${n.text.slice(0, 300)}`);
   return lines.join('\n');
 }
 
-function menuBlock(menu) {
+// Menyu — ixcham: har taom bitta qisqa qatorda (nomi — narxi). Batafsil (tarkib, og'irlik, qo'shimchalar) faqat
+// mijoz so'nggi savollarida tilga olgan taom/bo'limlar uchun. Aks holda butun menyu har savolda AI'ga ketib, Groq'ning
+// daqiqalik token limiti birinchi savoldayoq tugaydi va ikkinchi savolga "Yordamchi band" chiqardi.
+const norm = (s) => String(s || '').toLowerCase().replace(/[‘’ʻʼ`']/g, "'");
+const words = (s) => norm(s).split(/[^\p{L}\p{N}']+/u).filter((w) => w.length >= 3);
+
+function menuBlock(menu, focus = '') {
   if (!menu.items.length) return 'Menyu hozircha mavjud emas.';
+  const fw = new Set(words(focus));
+  const stem = (w) => w.slice(0, Math.max(4, Math.min(w.length, 6)));
+  const fs = new Set([...fw].map(stem));
+  const hit = (text) => words(text).some((w) => fw.has(w) || fs.has(stem(w)));
+  const detailAll = menu.items.length <= 40;
   const out = [];
   for (const cat of menu.categories) {
+    const list = menu.items.filter((x) => x.category === cat);
+    if (!list.length) continue;
+    const catHit = hit(cat);
     out.push(`\n# ${cat}`);
-    for (const i of menu.items.filter((x) => x.category === cat)) {
-      const facts = [
-        i.weight,
-        i.nutrition?.kcal ? `${Math.round(i.nutrition.kcal)} kkal` : '',
-        i.available && i.left > 0 ? `${i.left} porsiya qoldi` : '',
-      ].filter(Boolean).join(', ');
-      const desc = [i.description?.slice(0, 90), facts].filter(Boolean).join('; ');
-      const opts = (i.options || []).map((g) => `${g.name}${g.required ? ' (majburiy)' : ''}: ${g.items.filter((m) => !m.off).slice(0, 6).map((m) => (m.price ? `${m.name} +${formatPrice(m.price)}` : m.name)).join(', ')}`).join('; ');
-      out.push(`- ${i.name} — ${formatPrice(i.price)}${i.available ? '' : ' [HOZIR MAVJUD EMAS]'}${desc ? ` (${desc})` : ''}${opts ? ` | qo‘shimchalar — ${opts}` : ''}`);
+    for (const i of list) {
+      const detail = detailAll || catHit || hit(i.name);
+      let line = `- ${i.name} — ${formatPrice(i.price)}${i.available ? '' : ' [HOZIR MAVJUD EMAS]'}`;
+      if (detail) {
+        const facts = [i.weight, i.nutrition?.kcal ? `${Math.round(i.nutrition.kcal)} kkal` : '', i.available && i.left > 0 ? `${i.left} porsiya qoldi` : ''].filter(Boolean).join(', ');
+        const desc = [i.description?.slice(0, 120), facts].filter(Boolean).join('; ');
+        const opts = (i.options || []).map((g) => `${g.name}${g.required ? ' (majburiy)' : ''}: ${g.items.filter((m) => !m.off).slice(0, 6).map((m) => (m.price ? `${m.name} +${formatPrice(m.price)}` : m.name)).join(', ')}`).join('; ');
+        line += `${desc ? ` (${desc})` : ''}${opts ? ` | qo‘shimchalar — ${opts}` : ''}`;
+      }
+      out.push(line);
     }
   }
   return out.join('\n');
@@ -64,8 +85,9 @@ function nowInTashkent() {
   }).format(new Date());
 }
 
-export async function buildSystemPrompt() {
-  const [info, menu, news] = await Promise.all([getRestaurantInfo(), getMenu(), getNews()]);
+export async function buildSystemPrompt(focus = '') {
+  const [info, full, news] = await Promise.all([getRestaurantInfo(), getMenu(), getNews()]);
+  const menu = publicMenu(full); // AI yordamchi spirtli ichimlik va sigaretni taklif qilmasin
   return `Sen "${info.name}" restorani saytidagi yordamchisan. Mijozlarning restoran va menyu haqidagi savollariga faqat pastdagi MA'LUMOTLAR va MENYU asosida javob berasan.
 
 Qoidalar:
@@ -83,7 +105,7 @@ Hozirgi vaqt (Toshkent): ${nowInTashkent()}
 MA'LUMOTLAR:
 ${infoBlock(info, news)}
 
-MENYU:${menuBlock(menu)}`;
+MENYU (batafsil ma'lumot faqat so'ralgan taomlar uchun; boshqa taom tarkibini so'rasa — bilganingcha qisqa ayt yoki ofitsiantdan so'rashni taklif qil):${menuBlock(menu, focus)}`;
 }
 
 // history: [{ role: 'user'|'assistant', content }] — mijozdan keladi, shuning uchun qat'iy tozalanadi
@@ -92,7 +114,7 @@ export function sanitizeHistory(history) {
   return history
     .filter((m) => m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string' && m.content.trim())
     .slice(-10)
-    .map((m) => ({ role: m.role, content: m.content.trim().slice(0, 1000) }));
+    .map((m) => ({ role: m.role, content: m.content.trim().slice(0, m.role === 'assistant' ? 700 : 1000) }));
 }
 
 // cfgOverride — admin paneldagi "Tekshirish" tugmasi saqlanmagan kalit bilan sinashi uchun
@@ -103,8 +125,10 @@ export async function askAssistant(history, cfgOverride = null) {
   const messages = sanitizeHistory(history);
   if (!messages.length || messages.at(-1).role !== 'user') throw new AppError(400, 'Savol yuboring.');
 
-  const system = await buildSystemPrompt();
-  return groqChat(cfg, [{ role: 'system', content: system }, ...messages], { temperature: 0.3, maxTokens: 800 });
+  // so'nggi 3 savol — qaysi taomlar haqida batafsil ma'lumot kerakligini aniqlash uchun
+  const focus = messages.filter((m) => m.role === 'user').slice(-3).map((m) => m.content).join(' ');
+  const system = await buildSystemPrompt(focus);
+  return groqChat(cfg, [{ role: 'system', content: system }, ...messages], { temperature: 0.3, maxTokens: 700 });
 }
 
 // Groq (OpenAI uslubidagi API) — asosiy model, kerak bo'lsa zaxira model
@@ -112,9 +136,12 @@ export async function groqChat(cfg, messages, { temperature = 0.3, maxTokens = 8
   const key = cfg.groqApiKey;
   if (!key) throw new AppError(503, 'AI yordamchi hali ulanmagan.');
   const url = env('GROQ_API_URL', 'https://api.groq.com/openai/v1/chat/completions');
-  const models = [...new Set([cfg.groqModel || 'openai/gpt-oss-120b', cfg.groqFallbackModel].filter(Boolean))];
+  // Groq limitlari har model uchun alohida: biri "band" (429) bo'lsa — keyingisiga o'tamiz, suhbat to'xtamaydi
+  const models = [...new Set([cfg.groqModel || 'openai/gpt-oss-120b', cfg.groqFallbackModel, ...FALLBACK_MODELS].filter(Boolean))];
+  let waited = false;
 
-  for (const [idx, model] of models.entries()) {
+  for (let idx = 0; idx < models.length; idx++) {
+    const model = models[idx];
     const body = {
       model,
       messages,
@@ -129,10 +156,14 @@ export async function groqChat(cfg, messages, { temperature = 0.3, maxTokens = 8
         method: 'POST',
         headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(timeoutMs || envNum('GROQ_TIMEOUT_MS', 9000)),
+        signal: AbortSignal.timeout(timeoutMs || envNum('GROQ_TIMEOUT_MS', 15000)),
       });
     } catch (e) {
-      console.error('[groq]', e.message);
+      console.error('[groq]', model, e.message);
+      if (idx < models.length - 1 && !waited) {
+        waited = true; // vaqt tugadi — bir marta boshqa model bilan
+        continue;
+      }
       throw new AppError(504, 'AI javob bermadi. Birozdan so‘ng qayta urinib ko‘ring.');
     }
 
@@ -146,9 +177,19 @@ export async function groqChat(cfg, messages, { temperature = 0.3, maxTokens = 8
 
     const errText = await res.text();
     console.error(`[groq] ${model} → ${res.status}: ${errText.slice(0, 300)}`);
-    const modelProblem = [400, 404].includes(res.status) && /model|decommission|not.?found/i.test(errText);
+    const modelProblem = [400, 404].includes(res.status) && /model|decommission|not.?found|does not exist/i.test(errText);
     if (modelProblem && idx < models.length - 1) continue; // zaxira modelga o'tamiz
-    if (res.status === 429) throw new AppError(429, 'Yordamchi hozir band. Bir daqiqadan so‘ng qayta yozing.');
+    if (res.status === 429 || res.status === 413 || res.status === 503) {
+      if (idx < models.length - 1) continue; // limit tugadi — boshqa model
+      const wait = Number(res.headers.get('retry-after'));
+      if (!waited && wait > 0 && wait <= 4) {
+        waited = true;
+        await new Promise((r) => setTimeout(r, wait * 1000));
+        idx = -1; // hammasini yana bir bor
+        continue;
+      }
+      throw new AppError(429, 'Yordamchi hozir band. Bir daqiqadan so‘ng qayta yozing.');
+    }
     if (res.status === 401) throw new AppError(503, 'AI kaliti noto‘g‘ri sozlangan.');
     throw new AppError(502, 'AI xizmatida xatolik. Birozdan so‘ng qayta urinib ko‘ring.');
   }

@@ -11,25 +11,28 @@ import { lastMisonEvent } from './mison-events.js';
 import { getTables, publicTables, clearTablesMemory } from './tables.js';
 import { resetMisonLive } from './mison-live.js';
 import { getServiceConfig, saveServiceConfig } from './tabs.js';
-import { getDeliverySettings, saveDeliverySettings, deliveryOrigin } from './delivery.js';
-import { getMenuConfig, saveMenuConfig } from './menuconfig.js';
+import { getDeliverySettings, saveDeliverySettings, deliveryOrigin, deliveryOpen } from './delivery.js';
+import { getMenuConfig, saveMenuConfig, allKgOn } from './menuconfig.js';
 import { getMenu, clearMenuMemory } from './menu.js';
 import { askAssistant, groqConfigured } from './assistant.js';
+import { getMenuDesign, saveMenuDesign, aiDesign } from './menudesign.js';
+import { sendSms, smsConfigured, smsText, smsCodeLength } from './sms.js';
+import { listTechcards, saveTechcard, deleteTechcard, setItemStop, lastPrices, cardCost, getKitchenStop } from './techcards.js';
 import { telegramConfigured, sendTelegram, findAllChats, getBotInfo, getWebhookInfo, setWebhook, deleteWebhook, loginBot } from './telegram.js';
 import { listOrdersForAdmin, acceptOrder, rejectOrder, retryMison, countPendingOrders, STATUSES as ORDER_STATUSES } from './orders.js';
-import { listStaff, setRoleByPhone, setRoleById, countCustomers, renameCustomer } from './customers.js';
+import { listStaff, setRoleByPhone, setRoleById, countCustomers, renameCustomer, STAFF_ROLES } from './customers.js';
 import { listGuests, clearGuestHistory, deleteGuest, clearAllHistory } from './guests.js';
-import { listDevicesForAdmin, savePrinting, renameDevice, deleteDevice, testPrint, brandOf, getPrinting } from './printing.js';
+import { listDevicesForAdmin, savePrinting, renameDevice, deleteDevice, testPrint, brandOf, getPrinting, printTableQr, getQrPrint } from './printing.js';
 import { kitchenForAdmin, saveKitchen, getKitchen, printKitchen } from './kitchen.js';
 import { agentStatus, askScan, listPrinters, addManualPrinter, updatePrinter, deletePrinter, testPrinter, newAgentKey, revokeAgent, recentAgentJobs, newPairCode } from './agent.js';
 import { listDesktops, commandDesktops, deleteDesktop } from './desktops.js';
 import { setupRing, disableRing, ringStatus } from './doorbell.js';
 import { buildAgentScript, AGENT_VERSION } from './agent-script.js';
 import { ownerReport, ownerExtras } from './owner.js';
-import { listOwners, addOwner, setOwnerPassword, removeOwner, verifyOwner } from './owners.js';
+import { listOwners, addOwner, setOwnerPassword, removeOwner, verifyOwner, helperAdmin, listAdmins, addAdmin, setAdminPages, setAdminPassword, removeAdmin, ADMIN_PAGES } from './owners.js';
 import { getReceipt, saveReceipt, normalizeReceipt, misonComment, RECEIPT_DEFAULT, getReceiptMedia, saveReceiptMedia, billFmt } from './receipt-settings.js';
 import { kitchenTicket, billTicket } from './escpos.js';
-import { workplaceForAdmin, saveWorkplace, addNetwork, removeNetwork, setStaffPassword, clearStaffPassword, createPasswordStaff } from './workplace.js';
+import { workplaceForAdmin, saveWorkplace, addNetwork, removeNetwork, setStaffPassword, clearStaffPassword, createPasswordStaff, staffPins } from './workplace.js';
 import { getRestaurantForAdmin, saveRestaurantInfo, getRestaurantInfo } from './info.js';
 import { getSections, saveSections, BUILTIN } from './layout.js';
 import { listNewsAdmin, createNews, updateNews, deleteNews } from './news.js';
@@ -39,6 +42,8 @@ import { runBackup, backupStatus } from './backup.js';
 import { PERMS, ROLE_DEFAULTS, getRolePerms, saveRolePerms, saveStaffPerms } from './perms.js';
 import { getPayments, savePayments } from './payments.js';
 import { UNITS, stockToday, listProducts, listSuppliers, saveProduct, saveSupplier, listMoves, deleteMove, stockReport } from './stock.js';
+import { applySupplierPreset, ensureMenuStock, menuStockSoon, supplierPresetSummary } from './supplier-presets.js';
+import { listWorkers, saveWorker, workerExpenses, deleteExpense } from './staffexp.js';
 import { getShiftConfig, saveShiftConfig, listShifts, shiftReport, currentShiftId } from './shifts.js';
 import { getOwnMenu, getOwnTables, importFromMison, saveItem, deleteItem, setAvailable, saveCategories, saveTables, clearOwnMemory } from './ownpos.js';
 
@@ -62,6 +67,47 @@ async function logAction(email, action, detail = '') {
 
 // Test tugmalari xatoni foydalanuvchiga ko'rsatadi (kalit noto'g'ri, manzil topilmadi...)
 const testError = (e) => new AppError(400, e.expose ? e.message : `Ulanmadi: ${e.message}`);
+
+// Super admin (ADMIN_EMAILS) yoki yordamchi admin (super admin qo'shgan, faqat ochilgan bo'limlar)
+async function resolveAdmin(request, verifier) {
+  try {
+    return { ...(await verifyAdmin(request, verifier)), role: 'super' };
+  } catch (e) {
+    if (e.status !== 403 || e.code === 'unverified') throw e;
+    const user = await verifyUser(request, verifier);
+    const h = await helperAdmin(user.email);
+    if (!h) throw e;
+    if (!user.email_verified) throw Object.assign(new AppError(403, 'Email tasdiqlanmagan.'), { code: 'unverified' });
+    return { email: h.email, uid: user.uid, role: 'admin', pages: h.pages, name: h.name };
+  }
+}
+
+// Yordamchi admin: bo'lim → API bo'limlari. Kalitlar, adminlar/direktorlar, xodim PIN'lari va tozalash — faqat super admin.
+const HELPER_API = {
+  '': ['overview'], buyurtmalar: ['orders'], yetkazish: ['delivery'], mehmonlar: ['guests'], shikoyatlar: ['complaints'],
+  'menyu-tahrir': ['own', 'menu'], texkarta: ['techcards', 'kitchen-stop'], menyu: ['menu'], misonsiz: ['own', 'pos-mode', 'zaxira'],
+  'stol-menyu': ['menu'], stollar: ['tables'], xodimlar: ['staff', 'permissions', 'workplace', 'staff-expenses', 'workers'],
+  tolovlar: ['payments', 'shifts', 'integrations'], ombor: ['stock'], qurilmalar: ['devices', 'desktops', 'printing', 'print-agent', 'printers'],
+  tayyorlash: ['kitchen', 'print-agent', 'printers', 'ring'], chek: ['receipt'], restoran: ['restaurant'], manzillar: ['restaurant', 'mison'],
+  yangiliklar: ['news'], bolimlar: ['sections'],
+};
+const PAY_KEYS = /^(click|payme|uzum)/;
+function guardHelper(admin, path, section, method, body) {
+  const deny = () => {
+    throw new AppError(403, 'Bu bo‘lim sizga ochilmagan — super admin “Direktor va adminlar” bo‘limida ochib beradi.');
+  };
+  if (['me', 'media', 'overview'].includes(section)) return;
+  if (['admins', 'owners', 'pin-devices', 'launch-reset', 'test', 'telegram'].includes(section) || path === '/staff/pins') deny();
+  if (section === 'mison' && method !== 'GET') deny();
+  if (section === 'menu' && path === '/menu/refresh') return; // menyuni yangilash — hamma
+  const ok = admin.pages.some((p) => HELPER_API[p]?.includes(section));
+  if (!ok) deny();
+  // To'lovlar bo'limi: kalitlar sahifasidan faqat to'lov tizimlari kalitlari
+  if (section === 'integrations' && method === 'PUT') {
+    const bad = Object.keys(body || {}).filter((k) => !PAY_KEYS.test(k));
+    if (bad.length) deny();
+  }
+}
 
 export function createAdminApi({ verifier } = {}) {
   const inner = createAdminApiInner({ verifier });
@@ -109,7 +155,7 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       if (route === '/admin-api/me' && method === 'GET') {
         const user = await verifyUser(request, verifier);
         const email = String(user.email || '').toLowerCase();
-        if (!adminEmails().includes(email)) {
+        if (!adminEmails().includes(email) && !(await helperAdmin(email))) {
           const owner = await verifyOwner(request, verifier).catch(() => null);
           if (owner) return json({ email: owner.email, role: 'owner', pin: Boolean(user.pin), publicSiteUrl: env('PUBLIC_SITE_URL') });
         }
@@ -135,19 +181,31 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         }
         return json({ error: 'Topilmadi' }, 404);
       }
-      const admin = await verifyAdmin(request, verifier);
+      const admin = await resolveAdmin(request, verifier);
       const path = route.slice('/admin-api'.length);
       const [, section, itemId] = path.split('/');
       const body = ['POST', 'PUT', 'PATCH'].includes(method) ? await readJson(request, section === 'media' ? 1_400_000 : 200_000) : null;
+      if (admin.role === 'admin') guardHelper(admin, path, section, method, body);
       const done = async (action, detail, data) => {
         await logAction(admin.email, action, detail);
         return json(data ?? { ok: true });
       };
 
       // ── umumiy ──
-      if (path === '/me' && method === 'GET') return json({ email: admin.email, role: 'admin', publicSiteUrl: env('PUBLIC_SITE_URL') });
+      if (path === '/me' && method === 'GET') return json({ email: admin.email, role: admin.role, pages: admin.pages || null, name: admin.name || '', publicSiteUrl: env('PUBLIC_SITE_URL') });
       if (path === '/pin-devices' && method === 'GET') return json({ items: await listPinDevices() });
       if (section === 'pin-devices' && itemId && method === 'DELETE') return done('pin.revoke', itemId, await revokePinDevice(itemId));
+
+      // Ishni noldan boshlash: test savdosini tozalaydi (sozlamalarga tegmaydi). Tasdiq so'zi majburiy.
+      if (path === '/launch-reset' && method === 'POST') {
+        if (String(body?.confirm || '') !== 'NOLDAN') throw new AppError(400, 'Tasdiqlash uchun katta harflarda NOLDAN deb yozing.');
+        const { launchReset } = await import('./reset.js');
+        const r = await launchReset(admin);
+        clearMenuMemory();
+        clearOwnMemory();
+        clearTablesMemory();
+        return done('launch.reset', `jami ${r.total} ta yozuv`, r);
+      }
 
       if (path === '/overview' && method === 'GET') {
         const cfg = await getConfig();
@@ -159,17 +217,21 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
           newComplaints,
           pendingOrders,
           customers,
-          loginReady: Boolean(loginBot(cfg).telegramBotToken),
+          loginReady: smsConfigured(cfg),
           publicSiteUrl: env('PUBLIC_SITE_URL'),
         });
       }
 
       // ── kalitlar va ulanishlar ──
-      if (path === '/integrations' && method === 'GET') return json(await getConfigForAdmin());
+      if (path === '/integrations' && method === 'GET') {
+        const all = await getConfigForAdmin();
+        return json(admin.role === 'admin' ? Object.fromEntries(Object.entries(all).filter(([k]) => PAY_KEYS.test(k))) : all);
+      }
       if (path === '/integrations' && method === 'PUT') {
         const changed = await saveIntegrations(body);
         if (changed.some((k) => /^mison|posMode/.test(k))) await resetMisonLive();
-        return done('integrations.save', changed.join(','), await getConfigForAdmin());
+        const all = await getConfigForAdmin();
+        return done('integrations.save', changed.join(','), admin.role === 'admin' ? Object.fromEntries(Object.entries(all).filter(([k]) => PAY_KEYS.test(k))) : all);
       }
 
       if (path === '/test/pos' && method === 'POST') {
@@ -220,6 +282,19 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
           throw testError(e);
         }
       }
+      if (path === '/test/sms' && method === 'POST') {
+        rateLimit('test-sms', 10, 10 * 60_000);
+        const cfg = await configWithOverrides(body);
+        if (!smsConfigured(cfg)) throw new AppError(400, 'Eskiz email va parolini yozing.');
+        if (cfg.smsText && !cfg.smsText.includes('{code}')) throw new AppError(400, 'SMS matnida {code} bo‘lishi shart.');
+        const name = (await getRestaurantInfo().catch(() => ({})))?.name || '';
+        const text = smsText(cfg, '123456'.slice(0, smsCodeLength(cfg)), name);
+        try {
+          return json({ ok: true, ...(await sendSms(cfg, body.phone, text)), text });
+        } catch (e) {
+          throw testError(e);
+        }
+      }
       if (path === '/mison/webhook' && method === 'GET') {
         const site = env('PUBLIC_SITE_URL').replace(/\/+$/, '');
         const cfg = await getConfig();
@@ -237,18 +312,28 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       }
       if (path === '/tables' && method === 'GET') {
         const t = await getTables({ force: url.searchParams.get('fresh') === '1' });
-        return json({ ...publicTables(t), error: t.error || '', updatedAt: t.atMs ? new Date(t.atMs).toISOString() : '', siteUrl: env('PUBLIC_SITE_URL').replace(/\/+$/, '') });
+        return json({ ...publicTables(t), error: t.error || '', updatedAt: t.atMs ? new Date(t.atMs).toISOString() : '', siteUrl: env('PUBLIC_SITE_URL').replace(/\/+$/, ''), qrPrint: await getQrPrint(), restaurantName: (await brandOf()).name, tableOrdering: (await getRestaurantInfo()).tableOrdering === true });
+      }
+      // Stol QR kodlarini kassa printeridan chiqarish (har biri alohida chek) + sayt (buyurtma sahifasi) QR kodi
+      if (path === '/tables/qr-print' && method === 'POST') {
+        const r = await printTableQr(body, { id: `admin:${admin.email}`, name: 'Admin' });
+        return done('tables.qrprint', `${r.count} ta`, r);
       }
       if (path === '/tables/config' && method === 'GET') return json(await getServiceConfig());
       if (path === '/tables/config' && method === 'PUT') return done('tables.service', '', await saveServiceConfig(body));
-      if (path === '/delivery' && method === 'GET') return json({ ...(await getDeliverySettings()), originFound: Boolean(await deliveryOrigin()) });
+      if (path === '/delivery' && method === 'GET') return json({ ...(await getDeliverySettings()), originFound: Boolean(await deliveryOrigin()), siteOn: await deliveryOpen() });
       if (path === '/delivery' && method === 'PUT') {
         const r = await saveDeliverySettings(body);
         return done('delivery.save', r.enabled ? 'on' : 'off', r);
       }
       if (path === '/menu/items' && method === 'GET') {
         const [menu, conf] = await Promise.all([getMenu(), getMenuConfig()]);
-        return json({ items: menu.items.map(({ id, name, price, category, weight, perKg, byWeight }) => ({ id, name, price, category, weight: weight || '', perKg: Boolean(perKg), byWeight: byWeight || null })), config: conf });
+        const used = [...new Set(menu.items.map((i) => i.category || '').filter(Boolean))];
+        const categories = [...(menu.categories || []).filter((c) => used.includes(c)), ...used.filter((c) => !(menu.categories || []).includes(c))];
+        return json({
+          items: menu.items.map(({ id, name, price, category, weight, perKg, byWeight }) => ({ id, name, price, category, weight: weight || '', perKg: Boolean(perKg), byWeight: byWeight || null })),
+          config: { ...conf, allKg: allKgOn(conf), allKgSkip: conf.allKgSkip || [] }, categories,
+        });
       }
       // Stolga qo'yiladigan bosma menyu: Mison menyusi + restoran ma'lumoti + stollar (QR uchun)
       if (path === '/menu/print' && method === 'GET') {
@@ -271,6 +356,10 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
           updatedAt: menu.updatedAt, source: menu.source, posError: menu.posError || '',
         });
       }
+      // Menyu dizayni (bosma menyu): saqlash va AI bilan rang tanlash
+      if (path === '/menu/design' && method === 'GET') return json({ design: await getMenuDesign() });
+      if (path === '/menu/design' && method === 'PUT') return done('menu.design', '', { design: await saveMenuDesign(body) });
+      if (path === '/menu/design/ai' && method === 'POST') return json(await aiDesign(body?.prompt));
       if (path === '/menu/config' && method === 'PUT') {
         const r = await saveMenuConfig(body);
         clearMenuMemory();
@@ -293,6 +382,7 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       if (path === '/menu/refresh' && method === 'POST') {
         clearMenuMemory();
         const menu = await getMenu({ force: true });
+        menuStockSoon();
         return done('menu.refresh', menu.source, { source: menu.source, count: menu.items.length, updatedAt: menu.updatedAt, posError: menu.posError || '' });
       }
 
@@ -408,6 +498,8 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         clearOwnMemory();
         clearMenuMemory();
         clearTablesMemory();
+        // ombordagi ichimlik/sigaret ro'yxati menyu bilan bir xil bo'lib tursin
+        menuStockSoon();
       };
       if (path === '/zaxira' && method === 'GET') return json(await backupStatus());
       if (path === '/zaxira/run' && method === 'POST') return json(await runBackup({ budgetMs: 7000, force: Boolean(body?.force) }));
@@ -431,10 +523,40 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         const m = await getOwnMenu();
         return json({ menu: m ? await withLocalImages(m) : null, status: await backupStatus() });
       }
+      // ── texnik kartalar (taom tarkibi, tayyorlash vaqti, tannarx) ──
+      if (path === '/techcards' && method === 'GET') {
+        const [menu, cards, products, prices, stop] = await Promise.all([getMenu(), listTechcards(), listProducts({ all: true }).catch(() => []), lastPrices(), getKitchenStop()]);
+        const pmap = new Map(products.map((x) => [x.id, x]));
+        return json({
+          items: (menu.items || []).map((i) => ({ id: String(i.id), name: i.name, category: i.category || '', price: i.price || 0, available: i.available !== false })),
+          cards: cards.map((c) => ({ ...c, ...cardCost(c, pmap, prices) })),
+          products: products.map((x) => ({ id: x.id, name: x.name, unit: x.unit, unitLabel: x.unitLabel })),
+          stop,
+        });
+      }
+      if (section === 'techcards' && itemId && method === 'PUT') {
+        const r = await saveTechcard(itemId, body, { name: admin.email });
+        clearMenuMemory();
+        return done('techcard.save', `${itemId} ${r.name}`, { card: r });
+      }
+      if (section === 'techcards' && itemId && method === 'DELETE') {
+        const r = await deleteTechcard(itemId);
+        clearMenuMemory();
+        return done('techcard.delete', itemId, r);
+      }
+      if (path === '/kitchen-stop' && method === 'PUT') {
+        if (body?.product) {
+          const { setProductStop } = await import('./techcards.js');
+          await setProductStop(String(body.product), body.stopped !== false, { name: 'Admin' }, body.name);
+        } else await setItemStop(String(body?.id || ''), body?.stopped !== false, { name: 'Admin' }, body?.reason);
+        clearMenuMemory();
+        return done('kitchen.stop', JSON.stringify(body || {}).slice(0, 120), { stop: await getKitchenStop() });
+      }
       if (path.startsWith('/own/items/')) {
         const [, , , id, sub] = path.split('/');
         if (sub === 'available' && method === 'PUT') {
           const r = await setAvailable(id, body?.available);
+          if (body?.available) await setItemStop(id, false, { name: 'Admin' }).catch(() => {}); // oshxona stopi ham olinadi
           ownChanged();
           return done('own.available', `${id}=${Boolean(body?.available)}`, r);
         }
@@ -498,6 +620,18 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       }
 
       // ── Owner kirishi (hisobotlar sahifasi) ──
+      // ── yordamchi adminlar (faqat super admin) ──
+      if (path === '/admins' && method === 'GET') return json({ items: await listAdmins(), pages: ADMIN_PAGES });
+      if (path === '/admins' && method === 'POST') {
+        const r = await addAdmin(body || {});
+        return done('admin.add', r.email, { ...r, items: await listAdmins() });
+      }
+      if (section === 'admins' && itemId && method === 'PUT') {
+        const e = decodeURIComponent(itemId);
+        if (body?.password) return done('admin.password', e, await setAdminPassword(e, body.password));
+        return done('admin.pages', `${e}: ${(body?.pages || []).join(',')}`, { item: await setAdminPages(e, body?.pages) });
+      }
+      if (section === 'admins' && itemId && method === 'DELETE') return done('admin.remove', decodeURIComponent(itemId), await removeAdmin(decodeURIComponent(itemId)));
       if (path === '/owners' && method === 'GET') return json({ items: await listOwners() });
       if (path === '/owners' && method === 'POST') {
         const r = await addOwner(body || {});
@@ -530,9 +664,9 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
           { ...c, qty: 3, sum: c.price * 3, mods: [] },
         ];
         const now = Date.now();
-        const order = { number: 27, mode: 'table', table: '8', tableHall: 'Asosiy zal', tableLabel: 'Asosiy zal · Stol 8', acceptedByName: 'Sardor', acceptedAtMs: now, items, comment: 'Achchiqsiz, tezroq', byStaff: true, createdByName: 'Sardor', total: items.reduce((x, i) => x + i.sum, 0) };
+        const order = { number: 27, checkNo: 12, mode: 'table', table: '8', tableHall: 'Asosiy zal', tableLabel: 'Asosiy zal · Stol 8', acceptedByName: 'Sardor', acceptedAtMs: now, items, comment: 'Achchiqsiz, tezroq', byStaff: true, createdByName: 'Sardor', total: items.reduce((x, i) => x + i.sum, 0) };
         const subtotal = order.total;
-        const tab = { kind: 'table', tableLabel: 'Asosiy zal · Stol 8', waiterName: 'Sardor', rounds: [{ status: 'qabul', takeaway: false, items }], subtotal, servicePct: 10, service: Math.round(subtotal * 0.1), total: Math.round(subtotal * 1.1), takeaway: 0, payment: { method: 'naqd', label: 'Naqd', received: Math.ceil(subtotal * 1.1 / 10000) * 10000, change: Math.ceil(subtotal * 1.1 / 10000) * 10000 - Math.round(subtotal * 1.1) } };
+        const tab = { number: 12, kind: 'table', tableLabel: 'Asosiy zal · Stol 8', waiterName: 'Sardor', rounds: [{ status: 'qabul', takeaway: false, items }], subtotal, servicePct: 10, service: Math.round(subtotal * 0.1), total: Math.round(subtotal * 1.1), takeaway: 0, payment: { method: 'naqd', label: 'Naqd', received: Math.ceil(subtotal * 1.1 / 10000) * 10000, change: Math.ceil(subtotal * 1.1 / 10000) * 10000 - Math.round(subtotal * 1.1) } };
         const brand = await brandOf();
         const footer = (await getPrinting()).footer || '';
         const kind = ['kitchen', 'tab', 'paid'].includes(body?.kind) ? body.kind : 'kitchen';
@@ -590,10 +724,11 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       }
 
       // ── xodimlar (ofitsiantlar) ──
+      if (path === '/staff/pins' && method === 'GET') return done('staff.pins.view', '', { pins: await staffPins() }); // har ko'rish jurnalga yoziladi
       if (section === 'staff' && !itemId && method === 'GET') return json({ items: await listStaff(), customers: await countCustomers() });
       // Xodim qo'shish: ism + lavozim (+ ixtiyoriy telefon) → darhol yagona 4 xonali PIN (raqam bilan hisob bo'lsa — o'sha xodim qilinadi)
       if (section === 'staff' && !itemId && method === 'POST') {
-        const role = ['waiter', 'cashier', 'courier', 'storekeeper'].includes(body.role) ? body.role : 'waiter';
+        const role = STAFF_ROLES.includes(body.role) ? body.role : 'waiter';
         if (body.noPin) {
           const s = await setRoleByPhone(body.phone, role);
           return done('staff.add', `${s.phone} ${role}`, { item: s });
@@ -608,7 +743,7 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         return done('staff.name', itemId, { name: await renameCustomer(itemId, body?.name) });
       }
       if (section === 'staff' && itemId && path.split('/')[3] === 'role' && method === 'PUT') {
-        const role = ['waiter', 'cashier', 'courier', 'storekeeper'].includes(body?.role) ? body.role : '';
+        const role = STAFF_ROLES.includes(body?.role) ? body.role : '';
         if (!role) throw new AppError(400, 'Lavozimni tanlang.');
         return done('staff.role', `${itemId} ${role}`, { item: await setRoleById(itemId, role) });
       }
@@ -624,12 +759,34 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         return done('payments.save', Object.keys(out).join(','), { methods: await getPayments(), shift: await getShiftConfig() });
       }
       // Ombor: mahsulotlar, ta'minotchilar, hisobot
-      if (path === '/stock' && method === 'GET') return json({ products: await listProducts({ all: true }), suppliers: await listSuppliers({ all: true }), units: UNITS, today: stockToday() });
+      if (path === '/stock' && method === 'GET') {
+        // avval menyu bilan moslanadi: menyudagi har bir ichimlik/sigaret omborda ham bo'lsin
+        const sync = await ensureMenuStock().catch((e) => ({ error: e.message }));
+        return json({ products: await listProducts({ all: true }), suppliers: await listSuppliers({ all: true }), units: UNITS, today: stockToday(), sync });
+      }
       if (path === '/stock/products' && method === 'POST') return done('stock.product', body?.name || '', { item: await saveProduct('', body) });
       if (path.startsWith('/stock/products/') && method === 'PUT') return done('stock.product', path.split('/')[3], { item: await saveProduct(path.split('/')[3], body) });
       if (path === '/stock/suppliers' && method === 'POST') return done('stock.supplier', body?.name || '', { item: await saveSupplier('', body) });
       if (path.startsWith('/stock/suppliers/') && method === 'PUT') return done('stock.supplier', path.split('/')[3], { item: await saveSupplier(path.split('/')[3], body) });
-      if (path === '/stock/report' && method === 'GET') return json({ report: await stockReport(url.searchParams.get('day')) });
+      // Ishchilar xarajati (admin: ko'rish, ishchi qo'shish/tahrirlash, istalgan yozuvni o'chirish)
+      if (path === '/workers' && method === 'GET') return json(await listWorkers({ month: url.searchParams.get('month') }));
+      if (path === '/workers' && method === 'POST') return done('worker.add', body?.name || '', { item: await saveWorker('', body) });
+      if (/^\/workers\/w[a-z0-9]+$/.test(path) && method === 'PUT') return done('worker.edit', path.split('/')[2], { item: await saveWorker(path.split('/')[2], body) });
+      if (path.startsWith('/workers/') && path.endsWith('/expenses') && method === 'GET') return json(await workerExpenses(decodeURIComponent(path.split('/')[2]), { month: url.searchParams.get('month') }));
+      if (path.startsWith('/staff-expenses/') && method === 'DELETE') return done('staff.expense.delete', path.split('/')[2], await deleteExpense(path.split('/')[2], { admin: true }));
+      // Tayyor ta'minotchilar: Coca-Cola, Сочная Долина, Lal Anar, Sayhun, Shahrisabz, sigaretalar — ombor + menyu
+      if (path === '/stock/preset' && method === 'GET') return json(supplierPresetSummary());
+      if (path === '/stock/preset' && method === 'POST') {
+        const r = await applySupplierPreset();
+        // menyu o'zgardi — sayt va xodim menyusi darhol yangisini ko'rsin
+        clearOwnMemory();
+        clearMenuMemory();
+        return done('stock.preset', `${r.suppliersAdded} ta’minotchi, ${r.productsAdded} mahsulot, menyuga ${r.menuAdded}`, r);
+      }
+      if (path === '/stock/report' && method === 'GET') {
+        await ensureMenuStock().catch(() => {});
+        return json({ report: await stockReport(url.searchParams.get('day')) });
+      }
       if (path === '/stock/moves' && method === 'GET') return json({ items: await listMoves({ days: url.searchParams.get('days') || 30 }) });
       if (path.startsWith('/stock/moves/') && method === 'DELETE') return done('stock.move.delete', path.split('/')[3], await deleteMove(path.split('/')[3], { name: 'Admin' }, { admin: true }));
       if (path === '/shifts' && method === 'GET') return json({ items: await listShifts(30), current: await currentShiftId() });

@@ -63,14 +63,19 @@ function tabLines(t) {
   };
 }
 
+// Mehmonlar soni, mijoz (Amallar menyusidan) — hisob va to'lov chekida
+const tabInfo = (t) => `${t.guests ? row('Mehmonlar', `${esc(t.guests)} kishi`) : ''}${t.customerName || t.customerPhone ? row('Mijoz', esc([t.customerName, t.customerPhone].filter(Boolean).join(', '))) : ''}`;
+const tabNote = (t) => (t.note ? `<div class="small">Izoh: ${esc(t.note)}</div>` : '');
+
 function tabBody(job) {
   const t = job.data;
   const L = tabLines(t);
   return `${head(job, t.kind === 'saboy' ? 'SABOY' : 'HISOB', t.tableLabel || '')}
-${F.showWaiter && t.waiterName ? row('Ofitsiant', esc(t.waiterName)) : ''}
+${t.number ? `<div class="c checkno">CHEK #${esc(t.number)}</div>` : ''}${F.showWaiter && t.waiterName ? row('Ofitsiant', esc(t.waiterName)) : ''}${tabInfo(t)}
 <hr>${L.html}<hr>
 ${L.sums}
 <div class="total">${row('JAMI', `${num(t.total)} so‘m`)}</div>
+${tabNote(t)}
 ${foot(job, t.pending ? `<div class="small">Tasdiqlanmagan: ${num(t.pending)} so‘m (jamiga kirmagan)</div>` : '')}`;
 }
 
@@ -92,11 +97,12 @@ function paidBody(job) {
   const p = t.payment || {};
   const L = tabLines(t);
   return `${head(job, 'TO‘LOV CHEKI', t.tableLabel || '')}
-${F.showWaiter && t.waiterName ? row('Ofitsiant', esc(t.waiterName)) : ''}${row('Kassir', esc(p.byName || t.closedByName || ''))}
+${t.number ? `<div class="c checkno">CHEK #${esc(t.number)}</div>` : ''}${t.copy ? '<div class="c"><b>*** NUSXA ***</b></div>' : ''}${F.showWaiter && t.waiterName ? row('Ofitsiant', esc(t.waiterName)) : ''}${row('Kassir', esc(p.byName || t.closedByName || ''))}${tabInfo(t)}
 <hr>${L.html}<hr>
 ${L.sums}
 <div class="total">${row('JAMI', `${num(t.total)} so‘m`)}</div>
 ${payRows(p)}
+${tabNote(t)}
 ${foot(job)}`;
 }
 
@@ -107,7 +113,8 @@ function orderBody(job) {
   const delivery = o.mode === 'delivery';
   const fee = delivery ? o.deliveryFee || 0 : 0;
   const addr = delivery && o.address ? [o.address.text, o.address.apartment && `kv. ${o.address.apartment}`, o.address.entrance && `${o.address.entrance}-podyezd`, o.address.floor && `${o.address.floor}-qavat`].filter(Boolean).join(', ') : '';
-  return `${head(job, paid ? 'TO‘LOV CHEKI' : `BUYURTMA #${o.number}`, delivery ? `Yetkazish #${o.number}` : o.tableLabel || '')}
+  return `${head(job, paid ? 'TO‘LOV CHEKI' : 'BUYURTMA', delivery ? 'Yetkazish' : o.tableLabel || '')}
+<div class="c checkno">CHEK #${esc(o.checkNo || o.number)}</div>
 ${o.customerName || o.customerPhone ? row('Mijoz', esc([o.customerName, delivery ? o.deliveryPhone : o.customerPhone].filter(Boolean).join(', '))) : ''}
 ${addr ? `<div class="small">Manzil: ${esc(addr)}</div>` : ''}${o.courierName ? row('Kuryer', esc(o.courierName)) : ''}
 <hr>${itemRows(o.items)}<hr>
@@ -197,10 +204,20 @@ function brandBottom(job) {
   return `${qr ? `<div class="c qr-box">${qr}${F.qrLabel ? `<div class="small"><b>${esc(F.qrLabel)}</b></div>` : ''}</div>` : ''}${img ? `<div class="c"><img class="pic" src="${img}" alt=""></div>` : ''}`;
 }
 
+// Stol QR kodi: tepada stol raqami (va zal), o'rtada katta QR, pastda yozuv; sayt QR'i — tepada restoran nomi
+function qrBody(job) {
+  const d = job.data || {};
+  const svg = qrSvgText(d.url || '').replace('class="qr"', 'class="qr qr-big"');
+  const lines = String(d.text || '').split('\n').map((l) => l.trim()).filter(Boolean);
+  return `${d.hall ? `<div class="c qr-hallname">${esc(d.hall)}</div>` : ''}${d.label ? `<div class="c qr-label">${esc(d.label)}</div>` : ''}
+<div class="c">${svg}</div>
+${lines.map((l) => `<div class="c qr-text">${esc(l)}</div>`).join('')}`;
+}
+
 export function receiptHtml(job) {
   F = { ...FMT, ...(job.fmt || {}) };
   const w = job.paper === 58 ? 48 : 72; // chop etiladigan eni, mm
-  const body = brandTop(job) + (job.kind === 'tab' ? tabBody(job) : job.kind === 'paid' ? paidBody(job) : job.kind === 'order' || job.kind === 'paidorder' ? orderBody(job) : job.kind === 'shift' ? shiftBody(job) : testBody(job)) + brandBottom(job);
+  const body = brandTop(job) + (job.kind === 'qr' ? qrBody(job) : job.kind === 'tab' ? tabBody(job) : job.kind === 'paid' ? paidBody(job) : job.kind === 'order' || job.kind === 'paidorder' ? orderBody(job) : job.kind === 'shift' ? shiftBody(job) : testBody(job)) + brandBottom(job);
   return `<!doctype html><html lang="uz"><head><meta charset="utf-8"><title>Chek ${esc(job.number || '')}</title><style>
 @page { margin: 0; }
 * { box-sizing: border-box; }
@@ -217,11 +234,16 @@ hr { border: 0; border-top: 1px dashed #000; margin: 2mm 0; }
 .item small { font-weight: 400; }
 .qty { padding-left: 3mm; }
 .total { font-size: 1.35em; font-weight: 700; margin: 1.5mm 0; }
+.checkno { font-size: 1.6em; font-weight: 800; letter-spacing: .04em; margin: 1mm 0; }
 .sub-head { margin: 2mm 0 .5mm; font-weight: 700; font-size: .9em; letter-spacing: .04em; }
 .paid { margin: 2.5mm 0 1mm; padding: 1.5mm 0; border: .5mm solid #000; font-size: 1.25em; font-weight: 700; letter-spacing: .06em; }
 .logo { display: block; max-width: 70%; margin: 0 auto 2mm; image-rendering: pixelated; }
 .qr-box { margin-top: 3mm; }
 .qr { display: block; width: 32mm; height: 32mm; margin: 0 auto 1mm; }
 .pic { display: block; max-width: 100%; margin: 3mm auto 0; image-rendering: pixelated; }
+.qr-hallname { font-size: 1.15em; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+.qr-label { font-size: ${job.paper === 58 ? 2.2 : 2.8}em; font-weight: 800; line-height: 1.1; margin: .5mm 0 2mm; }
+.qr-big { width: ${job.paper === 58 ? 44 : 58}mm; height: ${job.paper === 58 ? 44 : 58}mm; margin: 1mm auto 2mm; }
+.qr-text { font-size: 1.3em; font-weight: 700; line-height: 1.25; }
 </style></head><body>${body}</body></html>`;
 }

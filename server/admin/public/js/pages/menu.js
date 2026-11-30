@@ -4,7 +4,7 @@ import { el, btn, busy, toast, pageHead, card } from '../ui.js';
 // Og'irlik bo'yicha sotiladigan taomlar: mijoz "0,7 kg" yoki "100 000 so'mlik" buyurtma qiladi.
 // Mison'da birligi kg bo'lgan taomlar o'zi yoqilgan; bu yerda istalgan taomni yoqish/o'chirish va qadamni sozlash mumkin.
 export async function render(root) {
-  let { items, config } = await api('/menu/items');
+  let { items, config, categories = [] } = await api('/menu/items');
   const state = new Map(); // id → { on, step, min }
   for (const i of items) {
     const c = config.weighted?.[i.id];
@@ -54,8 +54,40 @@ export async function render(root) {
     }
   }));
   paint();
+
+  // Ofitsiant va kassa: hamma taom 1 kg dan boshlanadi, keyin istagancha o'zgartiriladi (mijoz sayti — avvalgidek dona)
+  const allKg = el('input', { type: 'checkbox', className: 'switch', checked: config.allKg === true, ariaLabel: 'Hamma taom 1 kg dan' });
+  const skip = new Set(config.allKgSkip || []);
+  const chips = el('div', { className: 'filter-chips', style: 'flex-wrap: wrap' });
+  const paintChips = () => chips.replaceChildren(...categories.map((c) => el('button', {
+    type: 'button', ariaPressed: String(skip.has(c)), textContent: `${skip.has(c) ? '✓ ' : ''}${c}`,
+    onclick: () => {
+      if (skip.has(c)) skip.delete(c);
+      else skip.add(c);
+      paintChips();
+    },
+  })));
+  paintChips();
+  const skipBox = el('div', { className: 'stack-sm' },
+    el('p', { className: 'muted', textContent: 'Dona bo‘lib qoladigan bo‘limlar (masalan, ichimliklar, non). Belgilanmaganlari — 1 kg dan:' }), chips);
+  const syncSkip = () => { skipBox.hidden = !allKg.checked; };
+  allKg.addEventListener('change', syncSkip);
+  syncSkip();
+  const saveKg = btn('Saqlash', (e) => busy(e.currentTarget, 'Saqlanmoqda…', async () => {
+    try {
+      await api('/menu/config', { method: 'PUT', body: { allKg: allKg.checked, allKgSkip: [...skip] } });
+      toast(allKg.checked ? 'Saqlandi. Ofitsiant va kassada taomlar 1 kg dan yoziladi.' : 'Saqlandi. Taomlar avvalgidek dona bo‘lib yoziladi.');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  }));
+  const kgCard = card('Ofitsiant va kassa: hamma taom 1 kg dan', 'Taom bosilganda 1 kg bo‘lib tushadi, keyin ofitsiant va kassa istagancha o‘zgartiradi (masalan 0,75 yoki 2,3 kg). Narx — 1 kg narxi. Mijoz sayti (QR) avvalgidek dona.',
+    el('label', { className: 'toggle' }, allKg, el('span', { textContent: 'Hamma taom 1 kg dan boshlansin' })),
+    skipBox, saveKg);
+
   root.append(
-    pageHead('Menyu: og‘irlik bo‘yicha', 'Masalan: jiz 1 kg = 100 000 so‘m. Yoqilgan taomni mijoz 0,5 / 0,7 / 1,5 kg yoki “100 000 so‘mlik” qilib buyurtma qiladi — summasi o‘zi hisoblanadi.', save),
+    pageHead('Kg bilan sotiladigan taomlar', 'Masalan: jiz 1 kg = 100 000 so‘m. Yoqilgan taomni mijoz 0,5 / 0,7 / 1,5 kg yoki “100 000 so‘mlik” qilib buyurtma qiladi — summasi o‘zi hisoblanadi.', save),
+    kgCard,
     card('', '',
       el('div', { className: 'row align-center wrap' }, q, el('label', { className: 'toggle' }, onlyOn, el('span', { textContent: 'Faqat yoqilganlar' }))),
       list));

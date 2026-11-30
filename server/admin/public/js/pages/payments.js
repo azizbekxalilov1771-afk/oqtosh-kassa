@@ -105,6 +105,16 @@ export async function render(root) {
       toast(err.message, 'error');
     }
   });
+  const gateT = toggleField({ label: 'Kassa smena ochish bilan boshlansin', checked: shift.gate !== false, hint: 'Yoqilgan bo‘lsa — kassa sahifasi (kompyuter dasturi ham) smena ochilmaguncha ishlamaydi: kassir kirgach avval boshlang‘ich naqdni yozib smenani ochadi.' });
+  gateT.input.addEventListener('change', async () => {
+    try {
+      ({ shift } = await api('/payments', { method: 'PUT', body: { shift: { gate: gateT.get() } } }));
+      toast('Saqlandi.');
+    } catch (err) {
+      gateT.set(!gateT.get());
+      toast(err.message, 'error');
+    }
+  });
   const money = (n) => (n === null || n === undefined ? '—' : `${String(Math.round(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ')} so‘m`);
   const shiftList = shifts.items.length ? el('table', { className: 'stock-table' },
     el('thead', {}, el('tr', {}, ...['#', 'Ochildi', 'Yopildi', 'Savdo', 'Farq'].map((t, i) => el('th', { className: i > 2 ? 'num' : '', textContent: t })))),
@@ -121,6 +131,6 @@ export async function render(root) {
     el('h2', { className: 'section-title', textContent: 'To‘lov tizimlari (API kalitlar)' }),
     el('p', { className: 'muted', textContent: 'Kalitlar shifrlangan holda saqlanadi va hech qayerda to‘liq ko‘rsatilmaydi. Onlayn to‘lov (mijoz QR orqali to‘laydi, kassa o‘zi tasdiqlaydi) shu kalitlar bilan ulanadi.' }),
     el('div', { className: 'grid-3 gap-lg' }, PROVIDERS.map(providerCard)),
-    card('Smena', '', req.node),
+    card('Smena', '', gateT.node, req.node),
     card('Oxirgi smenalar', 'Batafsil hisobot — Bosh panel (Owner) va kassadagi “Smena” bo‘limida.', shiftList));
 }

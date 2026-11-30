@@ -100,9 +100,10 @@ export async function render(root) {
   // ── oshxona ──
   const k = {
     title: textField({ label: 'Sarlavha', value: r.kitchen.title, maxlength: 30, placeholder: 'bo‘sh — tayyorlash joyi nomi (SALAT, SHASHLIK…)' }),
-    itemSize: selectField({ label: 'Taom yozuvi', value: r.kitchen.itemSize, options: [['normal', 'Oddiy'], ['tall', 'Baland (tavsiya)'], ['big', 'Katta (2 barobar)']] }),
+    bigAll: toggleField({ label: 'Hamma yozuv katta (tavsiya) — stol, chek raqami, taomlar uzoqdan o‘qiladi', checked: r.kitchen.bigAll }),
+    itemSize: selectField({ label: 'Taom yozuvi (katta yozuv o‘chiq bo‘lsa)', value: r.kitchen.itemSize, options: [['normal', 'Oddiy'], ['tall', 'Baland'], ['big', 'Katta (2 barobar)']] }),
     feed: selectField({ label: 'Kesishdan oldin bo‘sh joy', value: String(r.kitchen.feed), options: [1, 2, 3, 4, 5, 6].map((n) => [String(n), `${n} qator`]) }),
-    showNumber: toggleField({ label: 'Buyurtma raqami (#27)', checked: r.kitchen.showNumber }),
+    showNumber: toggleField({ label: 'Chek raqami (#12 — stoldagi hamma buyurtma bir xil)', checked: r.kitchen.showNumber }),
     showTime: toggleField({ label: 'Vaqt', checked: r.kitchen.showTime }),
     showWaiter: toggleField({ label: 'Ofitsiant ismi', checked: r.kitchen.showWaiter }),
     showHall: toggleField({ label: 'Zal nomi', checked: r.kitchen.showHall }),
@@ -221,7 +222,7 @@ export async function render(root) {
           cv.style.width = `${Math.round((l.img.w / (res.width === 32 ? 384 : 576)) * 100)}%`;
           return el('div', { className: `rp-line rp-imgline a-${l.a || 'center'}` }, cv);
         }
-        return el('div', { className: `rp-line a-${l.a}${l.b ? ' b' : ''}${l.s === 2 ? ' s2' : l.s === 'tall' ? ' st' : ''}`, textContent: l.t || ' ' });
+        return el('div', { className: `rp-line a-${l.a}${l.b ? ' b' : ''}${l.s === 3 ? ' s3' : l.s === 2 ? ' s2' : l.s === 'tall' ? ' st' : ''}`, textContent: l.t || ' ' });
       }));
       misonBox.replaceChildren(
         el('p', { className: 'muted small', textContent: 'Mison chekidagi izoh (stol Mison’da topilganda):' }),
@@ -249,7 +250,7 @@ export async function render(root) {
 
   form.append(
     card('Oshxona cheki', 'Tayyorlash joylariga (salat, issiq ovqat, shashlik…) chiqadigan chek. Stol nomi har doim katta harfda.',
-      group({ a: k.title, b: k.itemSize }).node, group({ a: k.feed }).node,
+      k.bigAll.node, group({ a: k.title, b: k.itemSize }).node, group({ a: k.feed }).node,
       el('div', { className: 'toggle-grid' }, k.showNumber.node, k.showTime.node, k.showWaiter.node, k.showHall.node, k.showMods.node, k.showComment.node, k.separateItems.node)),
     card('Hisob va to‘lov cheki', 'Mijozga beriladigan chek (kassa printeri yoki kassa kompyuteri brauzeri).',
       group({ a: b.title, c: b.footer }).node, b.extra.node,

@@ -1,10 +1,11 @@
-import { $, $$, el, api, phoneHref, handle, fmtDate, applyInfo, wireOrderLinks, drawLagan, setYear, safeHref } from './common.js';
+import { $, $$, el, api, phoneHref, handle, fmtDate, applyInfo, wireOrderLinks, drawLagan, setYear, safeHref, orderingOn } from './common.js';
+import { openChat, chatFab, SUGGESTIONS } from './chat.js';
 
 // Landing: logo (birinchi qism) doim tepada, qolgan bo'limlar admin paneldagi tartibda.
 setYear();
 drawLagan($('#lagan'));
 
-const ANCHOR = { news: 'yangiliklar', about: 'biz-haqimizda', contact: 'boglanish', locations: 'manzillar' };
+const ANCHOR = { assistant: 'yordamchi', news: 'yangiliklar', about: 'biz-haqimizda', contact: 'boglanish', locations: 'manzillar' };
 const linkProps = (href) => (/^https?:\/\//.test(href) ? { href, target: '_blank', rel: 'noopener' } : { href });
 
 function heading(title, id) {
@@ -12,6 +13,20 @@ function heading(title, id) {
 }
 
 /* ───────── Tayyor bo'limlar ───────── */
+// AI yordamchi: yozish — klaviaturaga moslashadigan oynada (telefonda sahifa sakramaydi)
+function assistantSection(s, { ai }) {
+  if (!ai) return null;
+  const write = el('button', { type: 'button', className: 'chat-launch', onclick: () => openChat({ focus: true }) },
+    el('span', { textContent: 'Savolingizni yozing…' }), el('span', { className: 'chat-launch-go', textContent: '➤' }));
+  return el('section', { className: 'block ai-home', id: ANCHOR.assistant },
+    el('div', { className: 'ai-home-card' },
+      el('div', { className: 'ai-home-head' }, el('span', { className: 'chat-ava', textContent: 'AI' }), heading(s.title)),
+      el('p', { className: 'ai-home-text', textContent: 'Menyu, narxlar, ish vaqti, manzil yoki yetkazib berish haqida so‘rang — yordamchi darhol javob beradi.' }),
+      write,
+      el('div', { className: 'suggestions ai-home-chips' },
+        SUGGESTIONS.map((t) => el('button', { type: 'button', textContent: t, onclick: () => openChat({ ask: t, focus: false }) })))));
+}
+
 function newsItem(n) {
   const text = el('p', { className: 'news-text', textContent: n.text });
   const article = el('article', { className: `news-item${n.image ? ' has-image' : ''}` });
@@ -132,7 +147,7 @@ function bannerSection(s) {
 }
 
 const RENDER = {
-  news: newsSection, about: aboutSection, contact: contactSection, locations: locationsSection,
+  assistant: assistantSection, news: newsSection, about: aboutSection, contact: contactSection, locations: locationsSection,
   text: textSection, gallery: gallerySection, banner: bannerSection,
 };
 
@@ -158,25 +173,30 @@ function revealOnScroll() {
   }
 }
 
-// "Buyurtma berish" → tanlov: Restoranda yoki Yetkazib berish
+// "Buyurtma berish": yoqilgan turlar (admin → Restoran ma'lumotlari → Onlayn buyurtma). Bittasi yoqilgan bo'lsa —
+// to'g'ridan-to'g'ri o'sha yerga; ikkalasi — tanlov. O'chirilgani umuman ko'rinmaydi.
 function orderChooser(info) {
-  if (/^https?:\/\//.test(info.orderUrl || '')) return; // buyurtma tashqi saytda
-  let delivery = null;
-  const load = () => (delivery ||= api('/api/delivery').catch(() => ({ enabled: false })));
-  load();
-  const option = (href, icon, title, sub, off) => el(off ? 'div' : 'a', { className: `choose-opt${off ? ' is-off' : ''}`, ...(off ? { ariaDisabled: 'true' } : { href }) },
+  if (/^https?:\/\//.test(info.orderUrl || '') || !orderingOn(info)) return; // tashqi sayt yoki onlayn buyurtma yo'q
+  const table = info.tableOrdering === true;
+  const delivery = info.deliveryOrdering === true;
+  let note = null;
+  const load = () => (note ||= api('/api/delivery').then((d) => d.note || '').catch(() => ''));
+  if (delivery) load();
+  const option = (href, icon, title, sub) => el('a', { className: 'choose-opt', href },
     el('span', { className: 'choose-icon', textContent: icon, ariaHidden: 'true' }),
     el('span', { className: 'choose-main' }, el('strong', { textContent: title }), el('small', { textContent: sub })),
-    el('span', { className: 'choose-go', textContent: off ? '' : '→', ariaHidden: 'true' }));
+    el('span', { className: 'choose-go', textContent: '→', ariaHidden: 'true' }));
   async function open(e) {
     e.preventDefault();
-    const d = await load();
+    if (!table) return location.assign('/buyurtma.html?yetkazish');
+    if (!delivery) return location.assign('/buyurtma.html?restoranda');
+    const sub = await load();
     const dialog = el('dialog', { className: 'choose-sheet', ariaLabel: 'Buyurtma turi' });
     const close = el('button', { type: 'button', className: 'choose-close', textContent: '×', ariaLabel: 'Yopish', onclick: () => dialog.close() });
     dialog.append(
       el('div', { className: 'choose-head' }, el('h2', { textContent: 'Qanday buyurtma berasiz?' }), close),
       option('/buyurtma.html?restoranda', '🍽', 'Restoranda', 'Stolda o‘tirib — ofitsiant tasdiqlaydi'),
-      option('/buyurtma.html?yetkazish', '🛵', 'Yetkazib berish', d.enabled ? (d.note || 'Uyingizga olib boramiz') : 'Hozircha mavjud emas', !d.enabled));
+      option('/buyurtma.html?yetkazish', '🛵', 'Yetkazib berish', sub || 'Uyingizga olib boramiz'));
     dialog.addEventListener('close', () => dialog.remove());
     dialog.addEventListener('click', (ev) => { if (ev.target === dialog) dialog.close(); });
     document.body.append(dialog);
@@ -207,6 +227,7 @@ try {
   renderSections(data);
   revealOnScroll();
   orderChooser(data.info);
+  if (data.ai) chatFab();
   const info = data.info;
   const ld = { '@context': 'https://schema.org', '@type': 'Restaurant', name: info.name, url: location.origin };
   if (info.phone) ld.telephone = info.phone;

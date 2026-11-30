@@ -6,6 +6,7 @@ import { demoMenu } from './demo.js';
 import { getMenuConfig, applyMenuConfig } from './menuconfig.js';
 import { getOwnMenu } from './ownpos.js';
 import { withLocalImages } from './media.js';
+import { applyKitchenStop } from './techcards.js';
 
 // Tartib: xotira → Firestore (yangi bo'lsa) → Mison POS → Firestore (eski nusxa) → demo.
 // Firestore serverless funksiyalar orasida umumiy kesh, POS ishlamay qolsa ham menyu ko'rinadi.
@@ -66,6 +67,15 @@ async function currentStop(cfg) {
 
 const pack = (r) => ({ items: r.items, categories: r.categories, categoryImages: r.categoryImages || {}, kind: r.kind || '', updatedAt: r.updatedAt });
 
+// Mijozlarga (sayt, Telegram, stoldagi QR, yetkazish): "faqat zalda" taomlarsiz —
+// spirtli ichimlik va sigaretni onlayn sotish taqiqlangan, ularni faqat ofitsiant/kassa yozadi
+export function publicMenu(menu) {
+  if (!menu?.items?.some((i) => i.staffOnly)) return menu;
+  const items = menu.items.filter((i) => !i.staffOnly);
+  const used = new Set(items.map((i) => i.category));
+  return { ...menu, items, categories: (menu.categories || []).filter((c) => used.has(c)) };
+}
+
 export async function getMenu({ force = false } = {}) {
   if (!force && mem.data && Date.now() < mem.until) return mem.data;
   const cfg = await getConfig();
@@ -115,6 +125,8 @@ export async function getMenu({ force = false } = {}) {
   // 1 daqiqa: admin "Menyuni yangilash" bossa, ommaviy sayt ham tez orada yangisini ko'radi
   // Og'irlik bo'yicha sotiladigan taomlar (admin panel → Menyu)
   if (result.items.length) result = { ...result, items: applyMenuConfig(result.items, await getMenuConfig()) };
+  // Oshxona stop-listi: oshpaz to'xtatgan taom yoki tugagan mahsulot (texnik karta bo'yicha) — "tugadi"
+  if (result.items.length) result = { ...result, items: await applyKitchenStop(result.items).catch(() => result.items) };
   // Rasmlar: o'zimizdagi nusxa bo'lsa — o'shandan (Mison o'chsa ham ko'rinadi)
   if (result.items.length) result = await withLocalImages(result).catch(() => result);
   mem = { data: result, until: Date.now() + 60_000 };

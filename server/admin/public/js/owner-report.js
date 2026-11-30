@@ -1,4 +1,4 @@
-// Owner hisoboti — savdo, mijozlar (CRM), smenalar, chegirma/olib tashlash/bekor, ombor kirimi.
+// Direktor hisoboti — kunlik savdo, ofitsiantlar, mijozlar (CRM), xarajatlar, smenalar, chegirma/olib tashlash/bekor, ombor kirimi va qoldig'i.
 // Faqat ko'rish. Ikki joyda ishlatiladi: /owner/ sahifasi va admin panelning bosh sahifasi.
 //   mountOwnerReport(container, { onAuth(e) })
 import { api } from './auth.js';
@@ -398,7 +398,25 @@ async function loadExtras(range) {
   const ctl = (title, sub, pack, cols, row) => card(`${title} · ${pack.count} ta · ${money(pack.sum)}`, sub,
     pack.count ? listTable(cols, pack.list.map(row)) : el('p', { className: 'muted small', textContent: 'Yo‘q.' }));
   const st = x.stock;
+  const ex = x.expenses;
+  const expensesBlock = ex ? [
+    el('h2', { className: 'ow-section', textContent: `Xarajatlar · ${money(ex.total)}` }),
+    el('div', { className: 'ow-mini-stats ow-strip' },
+      el('div', {}, el('strong', { textContent: plain(ex.cashOut.sum) }), el('span', { className: 'muted small', textContent: 'kassadan olingan pul' })),
+      el('div', {}, el('strong', { textContent: plain(ex.staff.sum) }), el('span', { className: 'muted small', textContent: 'ishchilar xarajati (avans, ovqat)' })),
+      el('div', {}, el('strong', { textContent: plain(ex.purchases) }), el('span', { className: 'muted small', textContent: 'ombor kirimi (mahsulot)' }))),
+    el('div', { className: 'ow-grid2' },
+      card('Kassadan olingan pullar', 'Kim, qachon, nima uchun', ex.cashOut.list.length
+        ? listTable([['Vaqt'], ['Smena'], ['Sabab'], ['Kim'], ['Summa', 'num']], ex.cashOut.list.map((o) => [[dtm(o.at)], [`#${o.shift}`], [o.reason || '—'], [o.byName], [plain(o.amount), 'num']]))
+        : el('p', { className: 'muted small', textContent: 'Bu davrda kassadan pul olinmagan.' })),
+      card('Ishchilar xarajati', 'Ish haqidan ushlanadi', ex.staff.list.length
+        ? listTable([['Ishchi'], ['Lavozim'], ['Summa', 'num']], ex.staff.list.map((w) => [[w.name], [w.position || '—'], [plain(w.total), 'num']]))
+        : el('p', { className: 'muted small', textContent: 'Bu davrda yozilmagan.' }))),
+  ] : [];
+  const balanceCard = st?.balance?.length ? card(`Ombor qoldig‘i (astatka)${st.balanceValue ? ` · ≈ ${money(st.balanceValue)}` : ''}`, st.lastCount ? `oxirgi sanalgan: ${st.lastCount.day} · ${st.lastCount.byName}` : '',
+    listTable([['Mahsulot'], ['Qoldiq', 'num'], ['Eng kami', 'num'], ['Qiymati', 'num']], st.balance.map((p) => [[p.name], [`${qtyFmt(p.qty)} ${p.unit}`, `num${p.low ? ' is-bad' : ''}`], [p.minQty ? `${qtyFmt(p.minQty)} ${p.unit}` : '—', 'num'], [p.value === null ? '—' : plain(p.value), 'num']]))) : '';
   extrasBox.replaceChildren(
+    ...expensesBlock,
     el('h2', { className: 'ow-section', textContent: 'Kassa nazorati' }),
     el('div', { className: 'ow-mini-stats ow-strip' },
       el('div', {}, el('strong', { textContent: plain(x.discounts.count) }), el('span', { className: 'muted small', textContent: `chegirma · ${money(x.discounts.sum)}` })),
@@ -417,7 +435,8 @@ async function loadExtras(range) {
       card(`Kirim · ${money(st.totalIn)}`, `${st.receipts} ta kirim · ta’minotchilar bo‘yicha`, st.suppliers.length ? hbars(st.suppliers, { value: 'total', sub: (s) => `${s.count} ta kirim` }) : el('p', { className: 'muted small', textContent: 'Bu davrda kirim yo‘q.' })),
       card('Kelgan mahsulotlar', 'eng ko‘p pul ketganlari', st.products.length ? listTable([['Mahsulot'], ['Miqdor', 'num'], ['Summa', 'num']], st.products.map((p) => [[p.name], [`${qtyFmt(p.qty)} ${p.unit}`, 'num'], [plain(p.sum), 'num']])) : el('p', { className: 'muted small', textContent: '—' })),
       card('Kam qolgan mahsulotlar', st.lastCount ? `oxirgi qoldiq: ${st.lastCount.day} · ${st.lastCount.byName}` : 'qoldiq hali yozilmagan',
-        st.low.length ? listTable([['Mahsulot'], ['Qoldi', 'num'], ['Eng kami', 'num']], st.low.map((p) => [[p.name], [`${qtyFmt(p.qty)} ${p.unit}`, 'num is-bad'], [`${qtyFmt(p.minQty)} ${p.unit}`, 'num']])) : el('p', { className: 'muted small', textContent: 'Hammasi yetarli.' }))) : '');
+        st.low.length ? listTable([['Mahsulot'], ['Qoldi', 'num'], ['Eng kami', 'num']], st.low.map((p) => [[p.name], [`${qtyFmt(p.qty)} ${p.unit}`, 'num is-bad'], [`${qtyFmt(p.minQty)} ${p.unit}`, 'num']])) : el('p', { className: 'muted small', textContent: 'Hammasi yetarli.' }))) : '',
+    balanceCard);
 }
 
 export function mountOwnerReport(el0, h = {}) {

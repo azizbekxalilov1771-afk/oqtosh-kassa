@@ -1,12 +1,12 @@
 import { $, $$, el, api, formatPrice, phoneHref, applyInfo, modsLine, dishFacts, tgSession } from './common.js';
-import { mountLogin } from './tglogin.js';
+import { mountLogin } from './smslogin.js';
 import { qrSvg } from './vendor/qrcode.js';
 import { billCard, qtyText, fmtKg, pctText, STATUS_CLASS } from './bill.js';
 import { locationPicker } from './map.js';
 
 // Buyurtma bo'limi: menyu → savat → (oxirgi qadam) tasdiqlash → restoranda (stolga) yoki yetkazib berish.
 // Menyu va savat kirishsiz ishlaydi. Tasdiqlash faqat yuborishda: stol QR'dan — faqat telefon raqami,
-// yetkazib berish yoki QR'siz — Telegram orqali (bir marta; keyin shu raqamning barcha buyurtmalari ko'rinadi).
+// yetkazib berish yoki QR'siz — SMS kod bilan (bir marta; keyin shu raqamning barcha buyurtmalari ko'rinadi).
 // Stolga: bitta stolda bitta mijoz; qayta buyurtmalar o'sha stol hisobiga qo'shiladi; ofitsiantga ovozli xabar boradi.
 // Bo'limlar: #menyu, #savat, #tasdiq, #buyurtmalar, #buyurtma=<id>, #profil
 
@@ -35,7 +35,8 @@ const cart = (() => {
     try {
       localStorage.setItem(CART_KEY, JSON.stringify(data));
     } catch {}
-    paintCartBadge();
+    // keyinroq: sahifa ochilayotganda (stol QR, ?yetkazish) savat o'zgarsa, hisoblash funksiyalari hali tayyor emas
+    queueMicrotask(paintCartBadge);
   };
   const prop = (k) => ({ get: () => data[k], set: (v) => { data[k] = v; save(); } });
   const self = {
@@ -148,8 +149,15 @@ function paintTelegram() {
   else TG.BackButton.show();
 }
 
+// Stolga onlayn buyurtma (admin → Restoran ma'lumotlari). O'chiq bo'lsa: saytdan faqat yetkazib berish,
+// restoranda buyurtmani ofitsiant yozadi; stol QR kodidan kirgan mijoz faqat menyuni ko'radi.
+const tableOn = () => state.info?.tableOrdering === true;
 const deliveryOn = () => state.delivery.enabled && !qrTable;
-const mode = () => (deliveryOn() && cart.mode === 'delivery' ? 'delivery' : 'table');
+const mode = () => (!tableOn() || (deliveryOn() && cart.mode === 'delivery') ? 'delivery' : 'table');
+const canOrder = () => state.info?.orderingEnabled !== false && (tableOn() || deliveryOn());
+const closedNote = () => (state.info?.orderingEnabled === false ? state.info.orderingNote || 'Hozir onlayn buyurtma qabul qilinmayapti. Menyuni ko‘rishingiz mumkin.'
+  : qrTable ? 'Buyurtmani ofitsiantga ayting — u yozib oladi. Bu yerda menyu bilan tanishishingiz mumkin.'
+    : 'Restoranda buyurtmani ofitsiant qabul qiladi. Yetkazib berish hozircha ishlamayapti — menyuni ko‘rishingiz mumkin.');
 
 // Mison POS'dagi zal va stollar (bo'lmasa — stol raqami qo'lda yoziladi)
 async function ensureTables() {
@@ -171,7 +179,7 @@ async function ensureTables() {
 }
 
 async function loadTab() {
-  if (!state.profile) return (state.tab = null);
+  if (!state.profile || !tableOn()) return (state.tab = null);
   try {
     state.tab = (await api('/api/tab')).tab;
   } catch {
@@ -554,6 +562,7 @@ async function viewMenu() {
     const holder = el('div', { className: 'row-action' });
     const refresh = () => {
       if (!item.available) holder.replaceChildren(el('span', { className: 'off-label', textContent: 'Mavjud emas' }));
+      else if (!canOrder()) holder.replaceChildren();
       else if (item.byWeight) {
         const n = cart.kgOf(id) + cart.lines().filter((l) => l.id === id && l.amount).length;
         const pick = el('button', { type: 'button', className: `btn btn-small add-btn${n ? ' is-in' : ''}`, textContent: n ? `Savatda ✓` : 'Tanlash' });
@@ -598,15 +607,16 @@ async function viewMenu() {
   });
   paintChips();
   paint();
-  const hello = state.profile?.name ? `Assalomu alaykum, ${state.profile.name}!` : qrTable ? 'Taom tanlang — buyurtmani stolingizga olib kelishadi.' : 'Assalomu alaykum!';
+  const hello = !canOrder() ? 'Menyu bilan tanishing.' : state.profile?.name ? `Assalomu alaykum, ${state.profile.name}!` : qrTable ? 'Taom tanlang — buyurtmani stolingizga olib kelishadi.'
+    : !tableOn() ? 'Taom tanlang — uyingizga yetkazib beramiz.' : 'Assalomu alaykum!';
   const modeNote = el('p', { className: 'mode-note muted small' });
   const paintModeNote = () => (modeNote.textContent = mode() === 'delivery' ? `Yetkazib berish: ${deliveryRule(state.delivery)}` : '');
   paintModeNote();
   app.replaceChildren(
     el('div', { className: 'view-head' }, el('h1', { textContent: 'Menyu' }), el('p', { className: 'muted', textContent: hello })),
-    state.info.orderingEnabled === false ? el('p', { className: 'notice', textContent: state.info.orderingNote || 'Hozir onlayn buyurtma qabul qilinmayapti. Menyuni ko‘rishingiz mumkin.' }) : '',
+    !canOrder() ? el('p', { className: 'notice', textContent: closedNote() }) : '',
     state.tab ? tabBanner(state.tab) : '',
-    state.tab ? callCard(state.tab) : deliveryOn() ? el('div', { className: 'mode-wrap' }, modeSwitch(paintModeNote), modeNote) : '',
+    state.tab ? callCard(state.tab) : canOrder() && deliveryOn() ? el('div', { className: 'mode-wrap' }, tableOn() ? modeSwitch(paintModeNote) : '', modeNote) : '',
     el('div', { className: 'menu-tools' }, search, chips),
     list);
 }
@@ -617,12 +627,15 @@ async function viewCart() {
   const lines = cartLines();
   // Menyudan o'chgan taomlar (yoki qo'shimchalar) savatdan ham olib tashlanadi
   for (const l of cart.lines()) if (!lines.some((x) => x.key === l.key)) cart.remove(l.key);
+  if (!canOrder()) {
+    return app.replaceChildren(emptyState('Onlayn buyurtma yo‘q', closedNote(), el('a', { className: 'btn', href: '#menyu', textContent: 'Menyuga o‘tish' })));
+  }
   if (!lines.length) {
     return app.replaceChildren(emptyState('Savat bo‘sh', 'Menyudan taom tanlang.', el('a', { className: 'btn', href: '#menyu', textContent: 'Menyuga o‘tish' })));
   }
 
-  const [tables, tab] = await Promise.all([ensureTables(), loadTab()]);
-  const withTables = tables.halls.some((h) => h.tables.length);
+  const [tables, tab] = await Promise.all([tableOn() ? ensureTables() : { halls: [] }, loadTab()]);
+  const withTables = tableOn() && tables.halls.some((h) => h.tables.length);
   let occ = { busy: [], mine: null };
   if (withTables) occ = await api('/api/tables/busy').catch(() => occ);
   if (occ.mine) {
@@ -767,7 +780,7 @@ async function viewCart() {
   const closed = state.info.orderingEnabled === false;
   const submit = el('button', { type: 'submit', className: 'btn btn-wide btn-order', disabled: closed });
   const whereBox = el('div', { className: 'where-box' });
-  const switcher = deliveryOn() && !seated ? modeSwitch(() => paintForm()) : '';
+  const switcher = deliveryOn() && tableOn() && !seated ? modeSwitch(() => paintForm()) : '';
   const footNote = el('p', { className: 'muted small' });
 
   function paintForm() {
@@ -879,11 +892,11 @@ function viewVerify() {
     app.replaceChildren(back, box);
     mountLogin(box, {
       title: 'Oxirgi qadam: tasdiqlash',
-      text: note || 'Buyurtmani yuborish uchun telefon raqamingizni Telegram orqali tasdiqlang — bir marta. Keyin shu raqamdagi barcha buyurtmalaringiz ko‘rinadi.',
+      text: note || 'Buyurtmani yuborish uchun telefon raqamingizni SMS kod bilan tasdiqlang — bir marta. Keyin shu raqamdagi barcha buyurtmalaringiz ko‘rinadi.',
       onSuccess: done,
     });
   };
-  if (!phoneOnly) return telegram(mode() === 'delivery' && state.profile?.guest ? 'Yetkazib berish uchun raqamingizni Telegram orqali tasdiqlang — kuryer shu raqamga qo‘ng‘iroq qiladi.' : '');
+  if (!phoneOnly) return telegram(mode() === 'delivery' && state.profile?.guest ? 'Yetkazib berish uchun raqamingizni SMS kod bilan tasdiqlang — kuryer shu raqamga qo‘ng‘iroq qiladi.' : '');
 
   // stol QR: faqat telefon raqami
   const phone = el('input', { id: 'g-phone', type: 'tel', inputMode: 'tel', autocomplete: 'tel', maxLength: 20, value: cart.phone || '+998 ', placeholder: '+998 90 123 45 67' });
@@ -894,12 +907,12 @@ function viewVerify() {
   const form = el('form', { className: 'verify-card reveal', noValidate: true },
     el('span', { className: 'verify-icon', ariaHidden: 'true', textContent: '📱' }),
     el('h1', { textContent: 'Oxirgi qadam' }),
-    el('p', { className: 'muted', textContent: 'Telefon raqamingizni yozing — ofitsiant buyurtmangizni shu raqam bilan topadi. SMS yoki Telegram shart emas.' }),
+    el('p', { className: 'muted', textContent: 'Telefon raqamingizni yozing — ofitsiant buyurtmangizni shu raqam bilan topadi. SMS kod shart emas.' }),
     el('div', { className: 'field' }, el('label', { htmlFor: 'g-phone', textContent: 'Telefon raqamingiz' }), phone),
     el('div', { className: 'field' }, el('label', { htmlFor: 'g-name', textContent: 'Ismingiz (ixtiyoriy)' }), name),
     err, send,
     el('p', { className: 'muted small verify-alt' }, 'Buyurtmalar tarixingiz saqlansinmi? ',
-      el('button', { type: 'button', className: 'btn-link', textContent: 'Telegram orqali tasdiqlang', onclick: () => telegram('Raqamingizni Telegram orqali tasdiqlang — keyin shu raqamdagi barcha buyurtmalaringiz (stol QR orqali berilganlari ham) profilingizda ko‘rinadi.') })));
+      el('button', { type: 'button', className: 'btn-link', textContent: 'SMS kod bilan tasdiqlang', onclick: () => telegram('Raqamingizni SMS kod bilan tasdiqlang — keyin shu raqamdagi barcha buyurtmalaringiz (stol QR orqali berilganlari ham) profilingizda ko‘rinadi.') })));
   phone.addEventListener('input', () => (cart.phone = phone.value.trim()));
   name.addEventListener('input', () => (cart.guestName = name.value.trim()));
   form.addEventListener('submit', async (e) => {
@@ -966,14 +979,14 @@ function viewShareContact() {
     err, btn));
 }
 
-// Buyurtmalar va profil — kirilmagan bo'lsa: tasdiqlash (Telegram)
+// Buyurtmalar va profil — kirilmagan bo'lsa: tasdiqlash (SMS)
 function viewNeedLogin(view) {
   if (!state.info.loginReady) return app.replaceChildren(emptyState('Hali buyurtma yo‘q', 'Menyudan taom tanlang.', el('a', { className: 'btn', href: '#menyu', textContent: 'Menyuga o‘tish' })));
   const box = el('div');
   app.replaceChildren(box);
   mountLogin(box, {
     title: view === 'profil' ? 'Profil' : 'Buyurtmalarim',
-    text: 'Telefon raqamingizni Telegram orqali tasdiqlang — shu raqamdagi barcha buyurtmalaringiz (stol QR orqali berilganlari ham) shu yerda ko‘rinadi.',
+    text: 'Telefon raqamingizni SMS kod bilan tasdiqlang — shu raqamdagi barcha buyurtmalaringiz (stol QR orqali berilganlari ham) shu yerda ko‘rinadi.',
     onSuccess(profile) {
       state.profile = profile;
       route();
@@ -1161,8 +1174,8 @@ function viewProfile() {
         el('span', { className: 'verify-icon', ariaHidden: 'true', textContent: '🍽' }),
         el('h2', { textContent: p.name || 'Mehmon' }),
         el('p', { className: 'muted', textContent: `${p.phone} · stol QR orqali (tasdiqlanmagan)` }),
-        el('p', { className: 'muted small', textContent: 'Telegram orqali tasdiqlasangiz — shu raqamdagi barcha buyurtmalaringiz saqlanadi va yetkazib berishga ham buyurtma bera olasiz.' }),
-        el('button', { type: 'button', className: 'btn btn-wide', textContent: 'Telegram orqali tasdiqlash', onclick: async () => {
+        el('p', { className: 'muted small', textContent: 'SMS kod bilan tasdiqlasangiz — shu raqamdagi barcha buyurtmalaringiz saqlanadi va yetkazib berishga ham buyurtma bera olasiz.' }),
+        el('button', { type: 'button', className: 'btn btn-wide', textContent: 'SMS kod bilan tasdiqlash', onclick: async () => {
           await api('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {});
           state.profile = null;
           viewNeedLogin('profil');
@@ -1173,7 +1186,7 @@ function viewProfile() {
   const save = el('button', { type: 'submit', className: 'btn', textContent: 'Saqlash' });
   const form = el('form', { className: 'profile-form', noValidate: true },
     el('div', { className: 'field' }, el('label', { htmlFor: 'pf-name', textContent: 'Ismingiz' }), name),
-    el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Telefon (Telegram’dan)' }), el('p', { className: 'profile-phone', textContent: p.phone || '—' })),
+    el('div', { className: 'field' }, el('span', { className: 'field-label', textContent: 'Telefon (tasdiqlangan)' }), el('p', { className: 'profile-phone', textContent: p.phone || '—' })),
     msg, save);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -1232,7 +1245,7 @@ function deleteAccountBox() {
       } catch {}
       state.profile = null;
       $('#tabs').hidden = true;
-      app.replaceChildren(emptyState('Hisobingiz o‘chirildi', 'Xohlasangiz, istalgan vaqtda Telegram orqali qaytadan kirishingiz mumkin.', el('a', { className: 'btn', href: '/', textContent: 'Bosh sahifa' })));
+      app.replaceChildren(emptyState('Hisobingiz o‘chirildi', 'Xohlasangiz, istalgan vaqtda telefon raqamingiz bilan qaytadan kirishingiz mumkin.', el('a', { className: 'btn', href: '/', textContent: 'Bosh sahifa' })));
     } catch (e) {
       err.textContent = e.message;
       err.hidden = false;
@@ -1254,6 +1267,9 @@ async function route() {
   cleanup = () => {};
   $('#tabs').hidden = false;
   const view = viewName();
+  // buyurtma berib bo'lmasa (masalan, stol QR'dan kirgan mijoz) — faqat menyu: savat tugmasi yashiriladi
+  const sav = $('#tabs a[data-tab="savat"]');
+  if (sav) sav.hidden = !canOrder();
   for (const a of $$('#tabs a')) {
     const on = a.dataset.tab === view || (view === 'buyurtma' && a.dataset.tab === 'buyurtmalar') || (view === 'tasdiq' && a.dataset.tab === 'savat');
     if (on) a.setAttribute('aria-current', 'page');
@@ -1285,7 +1301,7 @@ function showLogin() {
   }
   mountLogin(app, {
     title: 'Buyurtma berish',
-    text: 'Buyurtma berish uchun Telegram orqali tasdiqlang. Bu bir marta qilinadi — keyin profilingiz ochiq turadi.',
+    text: 'Buyurtma berish uchun telefon raqamingizni SMS kod bilan tasdiqlang. Bu bir marta qilinadi — keyin profilingiz ochiq turadi.',
     onSuccess(profile) {
       state.profile = profile;
       $('#tabs').hidden = false;
@@ -1302,13 +1318,19 @@ try {
   await initTelegram();
   const [info, me, delivery] = await Promise.all([api('/api/info'), api('/api/me'), api('/api/delivery').catch(() => ({ enabled: false }))]);
   state.info = info;
-  state.profile = me.profile;
-  await telegramLogin();
   state.delivery = delivery;
-  applyInfo(info);
-  document.title = `Buyurtma berish — ${info.name}`;
-  if (!state.profile && !state.info.loginReady && !qrTable && !TG) showLogin();
-  else route();
+  // onlayn buyurtma o'chiq (admin → Restoran ma'lumotlari → Onlayn buyurtma) yoki stol QR'dan kelgan, stolga buyurtma o'chiq —
+  // buyurtma sahifasi umuman ochilmaydi: menyu, savol va shikoyat sahifasiga
+  if (!canOrder() || (qrTable && !tableOn())) {
+    location.replace(`/menyu.html${qrTable ? '?stol=1' : ''}`);
+  } else {
+    state.profile = me.profile;
+    await telegramLogin();
+    applyInfo(info);
+    document.title = `Buyurtma berish — ${info.name}`;
+    if (!state.profile && !state.info.loginReady && !qrTable && !TG) showLogin();
+    else route();
+  }
 } catch (e) {
   app.replaceChildren(emptyState('Sahifani yuklab bo‘lmadi', 'Internetni tekshiring va sahifani yangilang.'));
 }

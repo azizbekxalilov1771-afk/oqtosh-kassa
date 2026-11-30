@@ -9,7 +9,7 @@ export const canAny = (...keys) => keys.some(can);
 
 // Kirgan xodim boshqa sahifaga tegishli bo'lsa (masalan omborchi ofitsiant oynasidan kirdi) — o'z sahifasi
 export function homeFor(here) {
-  const order = [['page.kassa', 'kassa.html'], ['page.ofitsiant', 'ofitsiant.html'], ['page.ombor', 'ombor.html'], ['page.kuryer', 'kuryer.html']];
+  const order = [['page.kassa', 'kassa.html'], ['page.ofitsiant', 'ofitsiant.html'], ['page.ombor', 'ombor.html'], ['page.kuryer', 'kuryer.html'], ['page.oshxona', 'oshxona.html']];
   if (can(here)) return '';
   const hit = order.find(([k]) => can(k));
   return hit ? hit[1] : '';

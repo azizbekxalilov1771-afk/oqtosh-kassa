@@ -42,8 +42,10 @@ export async function tgCall(cfg, method, body = {}, timeoutMs = 8000) {
   return data.result;
 }
 
-export const sendMessage = (cfg, chatId, html, extra = {}) =>
-  tgCall(cfg, 'sendMessage', { chat_id: chatId, text: html, parse_mode: 'HTML', disable_web_page_preview: true, ...extra });
+// SMS yoki stol QR orqali kirgan mijozning Telegram chati yo'q (id: p998…, g…) — ularga yuborilmaydi
+export const sendMessage = (cfg, chatId, html, extra = {}) => (/^(-?\d+|@\w+)$/.test(String(chatId))
+  ? tgCall(cfg, 'sendMessage', { chat_id: chatId, text: html, parse_mode: 'HTML', disable_web_page_preview: true, ...extra })
+  : Promise.resolve({ skipped: true }));
 
 // Bir nechta chatga (vergul bilan): 123456,-100987654
 async function sendToMany(cfg, idsString, html) {

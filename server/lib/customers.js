@@ -5,8 +5,8 @@ import { str } from './validate.js';
 // Mijozlar va xodimlar: customers/{telegramId}. Telegram ID — o'zgarmas va noyob kalit.
 // role: 'customer' (standart), xodimlar (admin paneldan beriladi): 'waiter' ofitsiant, 'cashier' kassir, 'courier' kuryer.
 
-export const ROLES = { customer: 'Mijoz', waiter: 'Ofitsiant', cashier: 'Kassir', courier: 'Kuryer', storekeeper: 'Omborchi' };
-export const STAFF_ROLES = ['waiter', 'cashier', 'courier', 'storekeeper'];
+export const ROLES = { customer: 'Mijoz', waiter: 'Ofitsiant', cashier: 'Kassir', courier: 'Kuryer', storekeeper: 'Omborchi', cook: 'Oshpaz' };
+export const STAFF_ROLES = ['waiter', 'cashier', 'courier', 'storekeeper', 'cook'];
 
 export const normalizePhone = (p) => {
   const digits = String(p || '').replace(/\D/g, '');
@@ -82,7 +82,7 @@ export async function renameCustomer(id, name) {
 export async function listStaff() {
   const db = await needDb();
   const snaps = await Promise.all(STAFF_ROLES.map((r) => db.collection('customers').where('role', '==', r).limit(200).get()));
-  return snaps.flatMap((snap) => snap.docs.map((d) => ({ id: d.id, ...publicProfile({ id: d.id, ...d.data() }), hasPassword: Boolean(d.data().pwHash), noTelegram: Boolean(d.data().noTelegram), perms: d.data().perms || {} })));
+  return snaps.flatMap((snap) => snap.docs.map((d) => ({ id: d.id, ...publicProfile({ id: d.id, ...d.data() }), hasPassword: Boolean(d.data().pwHash), pinKnown: Boolean(d.data().pwHash && d.data().pinBox), noTelegram: Boolean(d.data().noTelegram), perms: d.data().perms || {} })));
 }
 
 export async function countCustomers() {

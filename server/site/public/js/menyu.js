@@ -1,17 +1,25 @@
-import { $, el, api, formatPrice, phoneHref, handle, applyInfo, setYear, dishFacts } from './common.js';
+import { $, el, api, formatPrice, phoneHref, handle, applyInfo, setYear, dishFacts, orderingOn } from './common.js';
+import { mountChat, setComplaintHandler, lastQuestion } from './chat.js';
 
 setYear();
 let restaurant = null;
 // "Menyuni ko'rish" (bosh sahifadan): faqat menyu — savol, shikoyat va buyurtma qismlarisiz
 const menuOnly = new URLSearchParams(location.search).get('faqat') === 'menyu';
 if (menuOnly) document.body.classList.add('menu-only');
+// stol QR kodidan kelgan mijoz (stolga onlayn buyurtma o'chiq): buyurtmani ofitsiant yozadi
+if (new URLSearchParams(location.search).has('stol')) {
+  document.querySelector('#menyu .section-head')?.after(el('p', { className: 'notice table-note', textContent: 'Buyurtmani ofitsiantga ayting — u yozib oladi. Bu yerda menyu bilan tanishing, savol bering yoki shikoyat qoldiring.' }));
+}
 
 /* ───────── Buyurtma uchun aloqa ───────── */
 function renderOrderContacts(info) {
   const actions = [];
-  if (info.orderingEnabled !== false) {
-    $('#order-strip-text').textContent = 'Stolingizdan onlayn buyurtma bering yoki qo‘ng‘iroq qiling.';
-    actions.push(el('a', { className: 'btn', href: '/buyurtma.html', textContent: 'Buyurtma berish' }));
+  // onlayn buyurtma faqat admin yoqqan bo'lsa (yetkazib berish va/yoki stolga); o'chiq bo'lsa — tugma umuman yo'q
+  if (orderingOn(info) && !/^https?:\/\//.test(info.orderUrl || '')) {
+    const table = info.tableOrdering === true;
+    const delivery = info.deliveryOrdering === true;
+    $('#order-strip-text').textContent = table && delivery ? 'Stolingizdan yoki uyingizga onlayn buyurtma bering.' : table ? 'Stolingizdan onlayn buyurtma bering yoki qo‘ng‘iroq qiling.' : 'Uyingizga yetkazib beramiz — onlayn buyurtma bering yoki qo‘ng‘iroq qiling.';
+    actions.push(el('a', { className: 'btn', href: table && delivery ? '/buyurtma.html' : table ? '/buyurtma.html?restoranda' : '/buyurtma.html?yetkazish', textContent: table ? 'Buyurtma berish' : 'Yetkazib berish' }));
   }
   if (info.phone) {
     actions.push(el('a', { className: actions.length ? 'btn btn-ghost' : 'btn', href: phoneHref(info.phone), textContent: `Qo‘ng‘iroq: ${info.phone}` }));
@@ -122,6 +130,7 @@ function selectTab(tab, focus = true) {
     t.tabIndex = on ? 0 : -1;
     $(`#${t.getAttribute('aria-controls')}`).hidden = !on;
   }
+  if (tab.id === 'tab-chat') chat.scrollEnd();
   if (focus) tab.focus();
 }
 tabs.forEach((t, i) => {
@@ -131,75 +140,9 @@ tabs.forEach((t, i) => {
   });
 });
 
-/* ───────── AI chat ───────── */
-const history = [];
-const log = $('#chat-log');
-const chatForm = $('#chat-form');
-const chatInput = $('#chat-input');
-let lastUserText = '';
-
-// **qalin** belgilarini xavfsiz (innerHTML'siz) ko'rsatish
-function richText(text) {
-  const frag = document.createDocumentFragment();
-  text.split(/(\*\*[^*]+\*\*)/g).forEach((part) => {
-    if (/^\*\*[^*]+\*\*$/.test(part)) frag.append(el('strong', { textContent: part.slice(2, -2) }));
-    else if (part) frag.append(part.replace(/^#{1,4}\s+/gm, ''));
-  });
-  return frag;
-}
-
-function addMessage(role, text, opts = {}) {
-  const msg = el('div', { className: `msg ${role}${opts.error ? ' error' : ''}` });
-  msg.append(role === 'bot' ? richText(text) : text);
-  if (opts.complaint) {
-    const btn = el('button', { type: 'button', className: 'btn msg-action', textContent: 'Shikoyat qoldirish' });
-    btn.addEventListener('click', () => openComplaint(true));
-    msg.append(btn);
-  }
-  log.append(msg);
-  log.scrollTop = log.scrollHeight;
-}
-
-async function ask(text) {
-  text = text.trim();
-  if (!text) return;
-  lastUserText = text;
-  addMessage('user', text);
-  history.push({ role: 'user', content: text });
-  chatInput.value = '';
-  $('#suggestions').hidden = true;
-
-  const typing = el('div', { className: 'msg bot typing', ariaLabel: 'Yozmoqda' }, el('i'), el('i'), el('i'));
-  log.append(typing);
-  log.scrollTop = log.scrollHeight;
-  const submit = chatForm.querySelector('button');
-  submit.disabled = true;
-
-  try {
-    const { reply, suggestComplaint } = await api('/api/chat', {
-      method: 'POST',
-      body: JSON.stringify({ messages: history.slice(-10) }),
-    });
-    typing.remove();
-    addMessage('bot', reply, { complaint: suggestComplaint });
-    history.push({ role: 'assistant', content: reply });
-  } catch (e) {
-    typing.remove();
-    history.pop(); // muvaffaqiyatsiz savol tarixda qolmaydi
-    addMessage('bot', e.message, { error: true });
-  } finally {
-    submit.disabled = false;
-    chatInput.focus({ preventScroll: true });
-  }
-}
-
-chatForm.addEventListener('submit', (e) => {
-  e.preventDefault();
-  if (!chatForm.querySelector('button').disabled) ask(chatInput.value);
-});
-$('#suggestions').addEventListener('click', (e) => {
-  if (e.target.matches('button')) ask(e.target.textContent);
-});
+/* ───────── AI chat (umumiy modul: bosh sahifa bilan bitta suhbat) ───────── */
+const chat = mountChat($('#pane-chat'), { ids: true });
+setComplaintHandler(() => openComplaint(true));
 
 /* ───────── Shikoyat ───────── */
 const cForm = $('#complaint-form');
@@ -208,7 +151,7 @@ const cError = $('#complaint-error');
 function openComplaint(prefill = false) {
   selectTab($('#tab-complaint'), false);
   const msg = cForm.elements.message;
-  if (prefill && !msg.value && lastUserText) msg.value = lastUserText;
+  if (prefill && !msg.value && lastQuestion()) msg.value = lastQuestion();
   $('#yordamchi .panel').scrollIntoView({ block: 'start' });
   if (!cForm.hidden) msg.focus({ preventScroll: true });
 }

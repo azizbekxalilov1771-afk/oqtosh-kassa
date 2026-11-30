@@ -49,6 +49,18 @@ function saveSettings() {
   fs.mkdirSync(userDir, { recursive: true });
   fs.writeFileSync(SETTINGS_FILE, JSON.stringify(settings, null, 2));
 }
+
+/* ───────── Qora ekran himoyasi ─────────
+   Ba'zi kompyuterlarda (eski Intel/AMD videokarta drayveri) oyna vaqti-vaqti bilan qora bo'lib qoladi: kompyuter
+   uyqudan uyg'onganda, ekran o'chib-yonganda yoki GPU jarayoni yiqilganda. Himoya:
+   • sozlamada "Videokarta: o'chiq" (gpu: 'off') yoki GPU 10 daqiqada 2 marta yiqilsa — apparat tezlatish o'chiriladi
+     (dastur o'zi qayta ochiladi, keyingi safar ham o'chiq turadi);
+   • sahifa jarayoni yiqilsa — sahifa o'zi qayta yuklanadi; 20 soniya qotib qolsa — majburan qayta ishga tushiriladi;
+   • uyqudan uyg'onganda, ekran qulfi ochilganda, oyna qayta ochilganda — oyna qayta chiziladi. */
+if (settings.gpu === 'off' || (settings.gpu !== 'on' && settings.gpuAutoOff)) {
+  app.disableHardwareAcceleration();
+  app.commandLine.appendSwitch('disable-gpu-compositing');
+}
 const cleanUrl = (u) => String(u || '').trim().replace(/\/+$/, '');
 // Admin sayt boshqa Netlify loyihasiga ko'chgan bo'lsa — kompyuterda saqlangan eski manzil yangisiga almashadi
 if ((defaults.oldAdmin || []).map(cleanUrl).includes(cleanUrl(settings.admin))) {
@@ -101,7 +113,65 @@ const openOutside = (url) => {
   if (EXTERNAL_OK.test(url)) shell.openExternal(url).catch(() => {});
 };
 
+const crashTimes = new WeakMap();
+function watchRenderer(wc) {
+  wc.on('render-process-gone', (_e, d) => {
+    if (d.reason === 'clean-exit' || wc.isDestroyed()) return;
+    const now = Date.now();
+    const list = (crashTimes.get(wc) || []).filter((t) => now - t < 120_000);
+    list.push(now);
+    crashTimes.set(wc, list);
+    pushLog({ at: new Date().toISOString(), level: 'warn', text: `Sahifa jarayoni to‘xtadi (${d.reason}) — qayta yuklanmoqda` });
+    // 2 daqiqada 3 martadan ko'p yiqilsa — to'xtovsiz aylanmasin: xato sahifasi
+    if (list.length > 3) return wc.loadFile(path.join(__dirname, 'app', 'offline.html'), { query: { u: wc.getURL(), e: `Sahifa qayta-qayta yopildi (${d.reason}). “Qayta urinish”ni bosing.` } }).catch(() => {});
+    setTimeout(() => !wc.isDestroyed() && wc.reload(), 700);
+  });
+}
+const gpuCrashes = [];
+app.on('child-process-gone', (_e, d) => {
+  if (d.type !== 'GPU' || d.reason === 'clean-exit') return;
+  const now = Date.now();
+  gpuCrashes.push(now);
+  while (gpuCrashes.length && now - gpuCrashes[0] > 10 * 60_000) gpuCrashes.shift();
+  pushLog({ at: new Date().toISOString(), level: 'warn', text: `Videokarta (GPU) jarayoni to‘xtadi: ${d.reason}` });
+  if (gpuCrashes.length < 2 || settings.gpuAutoOff || settings.gpu === 'on') return repaintAll();
+  // videokarta qayta-qayta yiqilyapti — apparat tezlatishsiz qayta ochamiz (qora ekran yo'qoladi)
+  settings.gpuAutoOff = true;
+  try {
+    saveSettings();
+  } catch {}
+  if (Notification.isSupported()) new Notification({ title: 'Oqtosh Kassa qayta ochilmoqda', body: 'Videokarta muammosi (qora ekran) — dastur videokarta tezlatishisiz qayta ochiladi.', icon: ICON }).show();
+  app.relaunch();
+  quitting = true;
+  agent?.stop();
+  if (host.child || host.tunnel) stopServerThenQuit();
+  else app.quit();
+});
+function repaintAll() {
+  for (const w of BrowserWindow.getAllWindows()) {
+    if (!w.isDestroyed() && w.isVisible()) w.webContents.invalidate();
+  }
+}
+app.on('browser-window-created', (_e, w) => {
+  let hang = null;
+  w.on('unresponsive', () => {
+    clearTimeout(hang);
+    hang = setTimeout(() => {
+      if (w.isDestroyed()) return;
+      pushLog({ at: new Date().toISOString(), level: 'warn', text: 'Oyna 20 soniya javob bermadi — qayta yuklanmoqda' });
+      try {
+        w.webContents.forcefullyCrashRenderer();
+      } catch {}
+      setTimeout(() => !w.isDestroyed() && w.webContents.reload(), 500);
+    }, 20_000);
+  });
+  w.on('responsive', () => clearTimeout(hang));
+  w.on('closed', () => clearTimeout(hang));
+  for (const ev of ['restore', 'show', 'leave-full-screen', 'enter-full-screen']) w.on(ev, () => setTimeout(() => !w.isDestroyed() && w.webContents.invalidate(), 120));
+});
+
 app.on('web-contents-created', (_e, wc) => {
+  watchRenderer(wc);
   wc.setWindowOpenHandler(({ url }) => {
     let u;
     try {
@@ -134,9 +204,11 @@ const SECTIONS = {
   kassa: { title: 'Kassa', url: () => `${adminUrl()}/xodim/kassa.html`, size: [1366, 860], main: true },
   ofitsiant: { title: 'Ofitsiant', url: () => `${adminUrl()}/xodim/ofitsiant.html`, size: [1100, 820] },
   ombor: { title: 'Ombor', url: () => `${adminUrl()}/xodim/ombor.html`, size: [1100, 820] },
+  // oshpaz: buyurtmalar taymer bilan, stop-list, texnik kartalar — oshxonadagi istalgan kompyuter yoki televizorda
+  oshxona: { title: 'Oshxona', url: () => `${adminUrl()}/xodim/oshxona.html`, size: [1366, 860] },
   kuryer: { title: 'Kuryer', url: () => `${adminUrl()}/xodim/kuryer.html`, size: [900, 820], main: true },
   admin: { title: 'Admin panel', url: () => `${adminUrl()}/`, size: [1366, 880], main: true },
-  owner: { title: 'Owner — hisobotlar', url: () => `${adminUrl()}/owner/`, size: [1366, 880], main: true },
+  owner: { title: 'Direktor — hisobotlar', url: () => `${adminUrl()}/owner/`, size: [1366, 880], main: true },
 };
 // Asosiy kompyuter — printer dasturi ulangan (admin bergan kod bilan). Qolganlari — ofitsiant terminali.
 const isMain = () => Boolean(loadKey()) || serverOn();
@@ -148,7 +220,9 @@ let quitting = false;
 let trayHintShown = false;
 
 function webPrefs() {
-  return { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false };
+  // backgroundThrottling: false — kassa oynasi orqada yoki kichraytirilgan bo'lsa ham taymerlar to'xtamaydi
+  // (qaytganda "qotgan" yoki qora ekran bo'lmaydi, yangi buyurtma ovozi o'z vaqtida chiqadi)
+  return { preload: PRELOAD, contextIsolation: true, sandbox: true, nodeIntegration: false, spellcheck: false, backgroundThrottling: false };
 }
 
 // Kassa dasturi kabi: sensorli ekranda ikki barmoq bilan kattalashib ketmaydi (menyudagi Ctrl +/− ishlaydi),
@@ -252,12 +326,13 @@ function buildMenu() {
         { label: 'Kassa', accelerator: 'F1', click: () => openSection('kassa') },
         { label: 'Ofitsiant', accelerator: 'F2', click: () => openSection('ofitsiant') },
         { label: 'Admin panel', accelerator: 'F3', click: () => openSection('admin') },
-        { label: 'Owner (hisobotlar)', accelerator: 'F4', click: () => openSection('owner') },
+        { label: 'Direktor (hisobotlar)', accelerator: 'F4', click: () => openSection('owner') },
         { label: 'Ombor', click: () => openSection('ombor') },
+        { label: 'Oshxona', click: () => openSection('oshxona') },
         { label: 'Kuryer', click: () => openSection('kuryer') },
         { type: 'separator' },
         { label: 'Printerlarni sozlash', click: () => openSection('admin', '/tayyorlash') },
-      ] : [{ label: 'Ofitsiant', accelerator: 'F2', click: () => openSection('ofitsiant') }]),
+      ] : [{ label: 'Ofitsiant', accelerator: 'F2', click: () => openSection('ofitsiant') }, { label: 'Oshxona', click: () => openSection('oshxona') }]),
       { label: 'Yangilanishni tekshirish', click: () => checkUpdates(true) },
       { type: 'separator' },
       { label: 'Chiqish', accelerator: 'CmdOrCtrl+Q', click: quit },
@@ -481,9 +556,14 @@ ipcMain.handle('oq:settings:set', async (e, patch) => {
     next.admin = u;
   }
   for (const k of ['autostart', 'fullscreen']) if (patch[k] !== undefined) next[k] = Boolean(patch[k]);
-  if (patch.startWith !== undefined) next.startWith = ['home', 'kassa', 'ofitsiant'].includes(patch.startWith) ? patch.startWith : 'home';
+  if (patch.startWith !== undefined) next.startWith = ['home', 'kassa', 'ofitsiant', 'oshxona'].includes(patch.startWith) ? patch.startWith : 'home';
   if (patch.htmlPrinter !== undefined) next.htmlPrinter = String(patch.htmlPrinter).slice(0, 200);
   if (patch.osk !== undefined && OSK_MODES.includes(patch.osk)) next.osk = patch.osk;
+  if (patch.gpu !== undefined && ['auto', 'off', 'on'].includes(patch.gpu)) {
+    next.gpu = patch.gpu;
+    if (patch.gpu !== 'off') next.gpuAutoOff = false; // "Avto"ga qaytarilsa — yana sinab ko'riladi
+  }
+  const gpuChanged = (next.gpu || 'auto') !== (settings.gpu || 'auto');
   const oskChanged = next.osk !== settings.osk;
   const siteChanged = next.site !== settings.site;
   settings = next;
@@ -491,7 +571,7 @@ ipcMain.handle('oq:settings:set', async (e, patch) => {
   applyAutostart();
   if (siteChanged && agent) startAgent();
   if (oskChanged) broadcastOsk();
-  return settings;
+  return { ...settings, restartNeeded: gpuChanged };
 });
 ipcMain.handle('oq:cam:state', (e) => {
   guard(e);
@@ -582,7 +662,7 @@ ipcMain.handle('oq:osk:set', (e, mode) => {
 });
 
 // Sensorli POS monoblok (klaviaturasiz): bo'lim oynalaridagi chetdagi menyu uchun
-const MENU_SECTIONS = ['kassa', 'ofitsiant', 'ombor', 'admin', 'owner'];
+const MENU_SECTIONS = ['kassa', 'ofitsiant', 'oshxona', 'ombor', 'admin', 'owner'];
 ipcMain.handle('oq:menu:state', (e) => {
   if (!fromHome(e) && !isOurs(e.senderFrame?.url || '')) return null;
   const w = BrowserWindow.fromWebContents(e.sender);
@@ -944,6 +1024,10 @@ app.on('before-quit', (e) => {
 });
 
 app.whenReady().then(() => {
+  // uyqudan uyg'onish, ekran qulfi ochilishi, monitor qayta ulanishi — oynalar qayta chiziladi (qora ekran bo'lmasin)
+  const { powerMonitor, screen } = require('electron');
+  for (const ev of ['resume', 'unlock-screen', 'user-did-become-active']) powerMonitor.on(ev, () => setTimeout(repaintAll, 600));
+  for (const ev of ['display-added', 'display-removed', 'display-metrics-changed']) screen.on(ev, () => setTimeout(repaintAll, 400));
   session.defaultSession.setPermissionRequestHandler((wc, permission, cb, details) => {
     const url = details?.requestingUrl || wc.getURL();
     cb(isOurs(url) && ['notifications', 'clipboard-sanitized-write', 'clipboard-read', 'media', 'fullscreen', 'geolocation'].includes(permission));
@@ -965,7 +1049,8 @@ app.whenReady().then(() => {
   watchOldAdmin();
   if (!hidden) {
     // ofitsiant terminali — darhol ofitsiant oynasi (to'liq ekran)
-    if (!isMain()) openSection('ofitsiant');
+    if (settings.startWith === 'oshxona') openSection('oshxona'); // oshxonadagi kompyuter — darhol oshxona oynasi
+    else if (!isMain()) openSection('ofitsiant');
     else if (settings.startWith === 'kassa' || settings.startWith === 'ofitsiant') openSection(settings.startWith);
     else showHome();
   }

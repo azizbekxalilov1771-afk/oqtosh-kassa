@@ -51,16 +51,19 @@ export function haversineKm(a, b) {
 
 export const deliveryOrigin = async () => origin(await getDeliverySettings());
 
+// Saytda yetkazib berish yoqilganmi — admin → Restoran ma'lumotlari → Onlayn buyurtma (bitta joyda)
+export const deliveryOpen = async () => (await getRestaurantInfo()).deliveryOrdering === true;
+
 export async function publicDelivery() {
   const s = await getDeliverySettings();
   const o = await origin(s);
   // Restoran joyi belgilanmagan bo'lsa ham yetkazish ishlaydi — narx hamma joyga bir xil (baseFee)
-  return { enabled: Boolean(s.enabled), note: s.note, minOrder: s.minOrder, baseFee: s.baseFee, baseRadiusKm: o ? s.baseRadiusKm : 0, perKm: o ? s.perKm : 0, flat: !o, origin: o };
+  return { enabled: await deliveryOpen(), note: s.note, minOrder: s.minOrder, baseFee: s.baseFee, baseRadiusKm: o ? s.baseRadiusKm : 0, perKm: o ? s.perKm : 0, flat: !o, origin: o };
 }
 
 export async function quoteDelivery(lat, lng) {
   const s = await getDeliverySettings();
-  if (!s.enabled) throw new AppError(409, 'Hozir yetkazib berish ishlamayapti.');
+  if (!(await deliveryOpen())) throw new AppError(409, 'Hozir yetkazib berish ishlamayapti.');
   const o = await origin(s);
   const p = { lat: Number(lat), lng: Number(lng) };
   if (!(p.lat >= -90 && p.lat <= 90 && p.lng >= -180 && p.lng <= 180)) throw new AppError(400, 'Xaritada joyni belgilang.');

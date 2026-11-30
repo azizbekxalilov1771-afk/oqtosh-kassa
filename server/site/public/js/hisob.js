@@ -1,13 +1,13 @@
 import { $, el, api, applyInfo } from './common.js';
-import { mountLogin } from './tglogin.js';
+import { mountLogin } from './smslogin.js';
 
-// Ilovasiz hisobni o'chirish (Google Play talabi): Telegram orqali tasdiqlash → o'chirish
+// Ilovasiz hisobni o'chirish (Google Play talabi): SMS kod bilan tasdiqlash → o'chirish
 const zone = $('#delete-zone');
 
 function done() {
   zone.replaceChildren(el('div', { className: 'result-card is-ok' },
     el('h2', { textContent: 'Hisobingiz o‘chirildi' }),
-    el('p', { textContent: 'Xohlasangiz, istalgan vaqtda Telegram orqali qaytadan kirishingiz mumkin.' })));
+    el('p', { textContent: 'Xohlasangiz, istalgan vaqtda telefon raqamingiz bilan qaytadan kirishingiz mumkin.' })));
 }
 
 function ask(profile) {
@@ -39,7 +39,7 @@ try {
   else {
     mountLogin(zone, {
       title: 'Hisobingizni tasdiqlang',
-      text: 'Hisobni faqat egasi o‘chira oladi — Telegram orqali kiring.',
+      text: 'Hisobni faqat egasi o‘chira oladi — telefon raqamingiz va SMS kod bilan kiring.',
       onSuccess: (p) => ask(p),
     });
   }
