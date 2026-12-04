@@ -85,14 +85,14 @@
         <div id="pair" hidden>
           <p>Oshxona (salat, issiq ovqat, somsa, shashlik) va kassa cheklari Wi‑Fi yoki USB printerlardan <b>oynasiz</b> chiqishi uchun dasturni restoran saytiga ulang:</p>
           <ol>
-            <li>Admin panel → <b>Tayyorlash joylari</b> → “🖥 Oqtosh Kassa dasturini ulash” ni bosing.</li>
+            <li>Admin panel → <b>Kompyuterlar</b> → “➕ Yangi kompyuter ulash” → “🔑 Ulash kodini olish” ni bosing.</li>
             <li>Chiqqan 8 belgili kodni shu yerga yozing.</li>
           </ol>
           <form id="pair-form" class="row">
             <input id="pair-code" placeholder="ABCD-EFGH" maxlength="9" autocomplete="off" spellcheck="false" aria-label="Ulash kodi">
             <button type="submit" class="btn">Ulash</button>
           </form>
-          <button type="button" class="btn-link" data-open="admin" data-hash="/tayyorlash">Admin panelda “Tayyorlash joylari”ni ochish →</button>
+          <button type="button" class="btn-link" data-open="admin" data-hash="/kompyuterlar">Admin panelda “Kompyuterlar”ni ochish →</button>
           <p class="err" id="pair-err" role="alert" hidden></p>
         </div>
         <div id="paired" hidden>
@@ -100,7 +100,7 @@
           <ul class="printers" id="printers"></ul>
           <div class="row wrap">
             <button type="button" class="btn ghost" id="scan">🔎 Printerlarni qidirish</button>
-            <button type="button" class="btn ghost" data-open="admin" data-hash="/tayyorlash">Bo‘limlarga biriktirish</button>
+            <button type="button" class="btn ghost" data-open="admin" data-hash="/printerlar">Chek printerlarni sozlash</button>
             <button type="button" class="btn-link danger" id="unpair">Uzish</button>
           </div>
         </div>
@@ -145,7 +145,7 @@
         <label>Admin panel manzili<input name="admin" type="url" required></label>
         <label>Brauzer cheklari uchun printer
           <span class="row"><select name="htmlPrinter"></select><button type="button" class="btn ghost" id="test-html">Sinov</button></span>
-          <small class="muted">“Qurilmalar va printer” bo‘limidagi oddiy (HTML) cheklar shu printerdan oynasiz chiqadi.</small>
+          <small class="muted">Brauzer orqali chiqadigan oddiy (HTML) cheklar shu printerdan oynasiz chiqadi.</small>
         </label>
         <label>Dastur ochilganda
           <select name="startWith"><option value="home">Shu bosh oyna</option><option value="kassa">Kassa</option><option value="ofitsiant">Ofitsiant</option><option value="oshxona">Oshxona (oshxonadagi kompyuter)</option></select>

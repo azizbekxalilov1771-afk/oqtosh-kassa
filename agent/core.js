@@ -408,7 +408,7 @@ class Agent extends EventEmitter {
       } catch (e) {
         fails++;
         if (e.status === 401) {
-          this.setState({ online: false, keyBad: true, error: 'Kalit eskirgan — dasturni qayta ulang (admin panel → Tayyorlash joylari).' });
+          this.setState({ online: false, keyBad: true, error: 'Kalit eskirgan — dasturni qayta ulang (admin panel → Kompyuterlar → Yangi kompyuter ulash).' });
           this.log(this.state.error, 'error');
           this.stop();
           this.emit('unpaired');

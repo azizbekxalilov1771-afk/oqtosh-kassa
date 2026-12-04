@@ -3,6 +3,7 @@ import { invalidateLocal } from './pulse.js';
 import { forgetCustomerCache } from './session.js';
 import { json, readJson, rateLimit, errorResponse } from './http.js';
 import { getDb, firebaseConfigured } from './firebase.js';
+import { sandboxStatus, sandboxEnterCookie } from './sandbox.js';
 import { verifyAdmin, verifyUser, firebaseVerify, adminEmails } from './auth.js';
 import { setupPin, pinLoginAdmin, isPinSession, verifyPinSession, forgetPin, listPinDevices, revokePinDevice } from './adminpin.js';
 import { getConfig, getConfigForAdmin, saveIntegrations, configWithOverrides } from './config.js';
@@ -23,9 +24,9 @@ import { listOrdersForAdmin, acceptOrder, rejectOrder, retryMison, countPendingO
 import { listStaff, setRoleByPhone, setRoleById, countCustomers, renameCustomer, STAFF_ROLES } from './customers.js';
 import { listGuests, clearGuestHistory, deleteGuest, clearAllHistory } from './guests.js';
 import { listDevicesForAdmin, savePrinting, renameDevice, deleteDevice, testPrint, brandOf, getPrinting, printTableQr, getQrPrint } from './printing.js';
-import { setDeviceLock, approveDevice, revokeDevice, setDeviceKassa, forgetDeviceAccess } from './devicelock.js';
-import { kitchenForAdmin, saveKitchen, getKitchen, printKitchen, kassasOf } from './kitchen.js';
-import { agentStatus, askScan, listPrinters, addManualPrinter, updatePrinter, deletePrinter, testPrinter, newAgentKey, revokeAgent, recentAgentJobs, newPairCode } from './agent.js';
+import { setDeviceLock, approveDevice, revokeDevice, setDeviceKassa, setDeviceBillPrinter, forgetDeviceAccess } from './devicelock.js';
+import { kitchenForAdmin, saveKitchen, getKitchen, printKitchen, kassasOf, renameKitchenCategory } from './kitchen.js';
+import { agentStatus, askScan, listPrinters, addManualPrinter, updatePrinter, deletePrinter, testPrinter, newAgentKey, revokeAgent, recentAgentJobs, newPairCode, listAgents, createAgent, rekeyAgent, setMainAgent, renameAgent } from './agent.js';
 import { listDesktops, commandDesktops, deleteDesktop } from './desktops.js';
 import { setupRing, disableRing, ringStatus } from './doorbell.js';
 import { buildAgentScript, AGENT_VERSION } from './agent-script.js';
@@ -88,8 +89,10 @@ const HELPER_API = {
   '': ['overview'], buyurtmalar: ['orders'], yetkazish: ['delivery'], mehmonlar: ['guests'], shikoyatlar: ['complaints'],
   'menyu-tahrir': ['own', 'menu'], texkarta: ['techcards', 'kitchen-stop'], menyu: ['menu'], misonsiz: ['own', 'pos-mode', 'zaxira'],
   'stol-menyu': ['menu'], stollar: ['tables'], xodimlar: ['staff', 'permissions', 'workplace', 'staff-expenses', 'workers'],
-  tolovlar: ['payments', 'shifts', 'integrations'], ombor: ['stock'], qurilmalar: ['devices', 'desktops', 'printing', 'print-agent', 'printers'],
-  tayyorlash: ['kitchen', 'print-agent', 'printers', 'ring'], chek: ['receipt'], restoran: ['restaurant'], manzillar: ['restaurant', 'mison'],
+  tolovlar: ['payments', 'shifts', 'integrations'], ombor: ['stock'], qurilmalar: ['devices', 'desktops', 'printing', 'print-agent', 'printers', 'agents', 'kitchen'],
+  tayyorlash: ['kitchen', 'print-agent', 'printers', 'ring', 'agents'], chek: ['receipt'],
+  kompyuterlar: ['agents', 'print-agent', 'printers', 'desktops', 'printing', 'ring', 'kitchen'], printerlar: ['agents', 'print-agent', 'printers', 'kitchen'],
+  kassalar: ['kitchen', 'agents', 'printers', 'devices'], restoran: ['restaurant'], manzillar: ['restaurant', 'mison'],
   yangiliklar: ['news'], bolimlar: ['sections'],
 };
 const PAY_KEYS = /^(click|payme|uzum)/;
@@ -97,7 +100,7 @@ function guardHelper(admin, path, section, method, body) {
   const deny = () => {
     throw new AppError(403, 'Bu bo‘lim sizga ochilmagan — super admin “Direktor va adminlar” bo‘limida ochib beradi.');
   };
-  if (['me', 'media', 'overview'].includes(section)) return;
+  if (['me', 'media', 'overview', 'sinov'].includes(section)) return;
   if (['admins', 'owners', 'pin-devices', 'launch-reset', 'test', 'telegram', 'device-lock'].includes(section) || path === '/staff/pins') deny();
   if (section === 'mison' && method !== 'GET') deny();
   if (section === 'menu' && path === '/menu/refresh') return; // menyuni yangilash — hamma
@@ -193,6 +196,13 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       };
 
       // ── umumiy ──
+      // 🧪 Sinov rejimi: holat va kirish (cookie) — hamma admin uchun (sinov nusxasida ham o'sha ruxsatlar amal qiladi)
+      if (path === '/sinov' && method === 'GET') return json(sandboxStatus());
+      if (path === '/sinov/kirish' && method === 'POST') {
+        const cookie = sandboxEnterCookie(request);
+        if (cookie) await logAction(admin.email, 'sinov.kirish', '');
+        return json({ ok: true, already: !cookie }, 200, cookie ? { 'Set-Cookie': cookie } : {});
+      }
       if (path === '/me' && method === 'GET') return json({ email: admin.email, role: admin.role, pages: admin.pages || null, name: admin.name || '', publicSiteUrl: env('PUBLIC_SITE_URL') });
       if (path === '/pin-devices' && method === 'GET') return json({ items: await listPinDevices() });
       if (section === 'pin-devices' && itemId && method === 'DELETE') return done('pin.revoke', itemId, await revokePinDevice(itemId));
@@ -591,8 +601,9 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       }
       if (path === '/own/categories' && method === 'PUT') {
         const r = await saveCategories(body || {});
+        if (r.renamed) await renameKitchenCategory(r.renamed.from, r.renamed.to).catch(() => {});
         ownChanged();
-        return done('own.categories', '', r);
+        return done('own.categories', JSON.stringify({ add: body?.add, rename: body?.rename, remove: body?.remove, moveTo: body?.moveTo, withItems: body?.withItems }).slice(0, 200), r);
       }
       if (path === '/own/tables' && method === 'GET') return json({ own: await getOwnTables(), current: await getTables() });
       if (path === '/own/tables' && method === 'PUT') {
@@ -625,6 +636,7 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         if (action === 'approve' && method === 'POST') return done('device.approve', `${itemId} ${body?.name || ''}`, await approveDevice(itemId, body || {}, admin));
         if (action === 'revoke' && method === 'POST') return done('device.revoke', itemId, await revokeDevice(itemId));
         if (action === 'kassa' && method === 'PUT') return done('device.kassa', `${itemId} → ${body?.kassaId || '—'}`, await setDeviceKassa(itemId, body?.kassaId));
+        if (action === 'bill-printer' && method === 'PUT') return done('device.billprinter', `${itemId} → ${body?.printerId || '—'}`, await setDeviceBillPrinter(itemId, body?.printerId));
         if (action) return json({ error: 'Topilmadi' }, 404);
         if (method === 'PUT') return done('device.rename', itemId, await renameDevice(itemId, body?.name));
         if (method === 'DELETE') {
@@ -692,8 +704,8 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
 
       // ── tayyorlash joylari (oshxona printerlari) va printer dasturi ──
       if (path === '/kitchen' && method === 'GET') {
-        const [kitchen, printers, agent, ring, jobs, cfg, tables] = await Promise.all([kitchenForAdmin(), listPrinters(), agentStatus(), ringStatus(), recentAgentJobs(20), getConfig(), getTables().catch(() => ({ halls: [] }))]);
-        return json({ kitchen, printers, agent, ring, jobs, halls: publicTables(tables).halls.map((h) => h.name).filter(Boolean), posMode: cfg.posMode || 'mison', misonOn: posConfigured(cfg), agentVersion: AGENT_VERSION, projectId: env('FIREBASE_PROJECT_ID'), siteUrl: env('PUBLIC_SITE_URL').replace(/\/+$/, '') });
+        const [kitchen, printers, agent, ring, jobs, cfg, tables, agents] = await Promise.all([kitchenForAdmin(), listPrinters(), agentStatus(), ringStatus(), recentAgentJobs(20), getConfig(), getTables().catch(() => ({ halls: [] })), listAgents()]);
+        return json({ kitchen, printers, agent, agents, ring, jobs, halls: publicTables(tables).halls.map((h) => h.name).filter(Boolean), posMode: cfg.posMode || 'mison', misonOn: posConfigured(cfg), agentVersion: AGENT_VERSION, projectId: env('FIREBASE_PROJECT_ID'), siteUrl: env('PUBLIC_SITE_URL').replace(/\/+$/, '') });
       }
       if (path === '/kitchen' && method === 'PUT') {
         const r = await saveKitchen(body || {});
@@ -714,15 +726,27 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         if (r.error) throw new AppError(503, r.error);
         return done('kitchen.test', (r.stations || []).join(', '), r);
       }
+      // ── kompyuterlar (printer dasturi): bir nechta kompyuter, bittasi — asosiy ──
+      if (path === '/agents' && method === 'GET') {
+        const [agents, printers, jobs, kitchen] = await Promise.all([listAgents(), listPrinters(), recentAgentJobs(30), kitchenForAdmin()]);
+        return json({ agents, printers, jobs, kitchen, agentVersion: AGENT_VERSION });
+      }
+      if (section === 'agents' && itemId && method === 'PUT') {
+        if (body?.main === true) return done('agent.main', itemId, await setMainAgent(itemId));
+        if (body?.name !== undefined) return done('agent.rename', `${itemId} ${body.name}`, await renameAgent(itemId, body.name));
+        throw new AppError(400, 'Nima o‘zgarishini yuboring.');
+      }
+      if (section === 'agents' && itemId && method === 'DELETE') return done('agent.delete', itemId, await revokeAgent(itemId));
       if (path === '/print-agent/download' && method === 'POST') {
         const site = env('PUBLIC_SITE_URL').replace(/\/+$/, '');
         if (!/^https?:\/\/[A-Za-z0-9.-]+(:\d+)?$/.test(site)) throw new AppError(400, 'Admin saytda PUBLIC_SITE_URL to‘g‘ri yozilmagan (masalan https://oqtoshrestoran.uz).');
-        const key = await newAgentKey();
-        return done('agent.download', '', { filename: 'oqtosh-printer.cmd', content: buildAgentScript({ site, key }) });
+        // agentId berilsa — o'sha kompyuter uchun yangi fayl (eskisi to'xtaydi), aks holda — yangi kompyuter
+        const r = body?.agentId ? await rekeyAgent(String(body.agentId)) : body?.newComputer ? await createAgent(body?.name || '') : { key: await newAgentKey() };
+        return done('agent.download', r.id || '', { filename: 'oqtosh-printer.cmd', content: buildAgentScript({ site, key: r.key }) });
       }
-      if (path === '/print-agent/revoke' && method === 'POST') return done('agent.revoke', '', await revokeAgent());
+      if (path === '/print-agent/revoke' && method === 'POST') return done('agent.revoke', body?.agentId || 'hammasi', await revokeAgent(body?.agentId ? String(body.agentId) : ''));
       if (path === '/print-agent/pair' && method === 'POST') return done('agent.pair', '', await newPairCode());
-      if (path === '/print-agent/scan' && method === 'POST') return json(await askScan());
+      if (path === '/print-agent/scan' && method === 'POST') return json(await askScan(body?.agentId ? String(body.agentId) : ''));
       if (path === '/ring/setup' && method === 'POST') return done('ring.setup', body?.url || '', await setupRing(body?.url || ''));
       if (path === '/ring/off' && method === 'POST') return done('ring.off', '', await disableRing());
       if (path === '/ring' && method === 'GET') return json(await ringStatus());

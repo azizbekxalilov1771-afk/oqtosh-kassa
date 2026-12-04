@@ -15,9 +15,13 @@ import { env } from './env.js';
 // Brauzer Wi‑Fi tarmoqni ko'ra olmaydi va printerga to'g'ridan-to'g'ri yoza olmaydi — shuning uchun
 // tarmoqdagi chek printerlarini shu dastur qidiradi (9100-port), ro'yxatini saytga yuboradi va
 // oshxona/kassa cheklarini printerlarga chiqaradi.
-//   settings/agent        { keyHash, keyHint, createdAtMs }      — faqat admin yozadi
-//   agent_status/main     { host, user, version, ips, subnets, lastSeenMs, helloAtMs, scanAskMs, scanAtMs }
-//   printers/{id}         { type: net|win, ip, port, mac, model, winName, winPort, driver, winHost, label, paper, lastSeenMs, ... }
+// Bir nechta kompyuter: har biri o'z kaliti bilan ulanadi va o'z tarmog'idagi printerlarni topadi.
+// Har printerga — uni ko'rgan kompyuter chiqaradi (asosiy kompyuter ko'rsa — u); egasi o'chiq bo'lsa — printerni ko'rgan boshqasi.
+//   settings/agent        { keyHash, keyHint, createdAtMs }      — birinchi kompyuter (id: main; eski versiyalar bilan mos)
+//   agents/{id}           { keyHash, keyHint, createdAtMs, name } — keyingi kompyuterlar
+//   settings/agent_main   { id }                                 — asosiy kompyuter (admin tanlaydi)
+//   agent_status/{id}     { host, user, version, ips, subnets, lastSeenMs, helloAtMs, scanAskMs, scanAtMs, name }
+//   printers/{id}         { type: net|win, ip, port, mac, model, winName, ..., agentId, seenBy: {agentId: ms}, agentPin, label, paper, lastSeenMs }
 //   agent_jobs/{id}       { printerId, kind, title, station, data(base64 ESC/POS), copies, status, tries, ... }
 
 const ONLINE_MS = 5 * 60_000;
@@ -35,14 +39,70 @@ async function needDb() {
 
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 export const getAgentKey = () => readSetting('agent', { keyHash: '', keyHint: '', createdAtMs: 0 });
+const LEGACY = 'main';
+const AGENT_ID_RE = /^[A-Za-z0-9_-]{2,40}$/;
 
-/* ───────── Kalit ───────── */
+/* ───────── Kompyuterlar va kalitlar ───────── */
 
-// Yangi kalit: eski fayl ishlashdan to'xtaydi (faqat eng oxirgi yuklangan fayl ishlaydi)
+// Hamma ulangan kompyuterlar (20 soniya xotirada — dastur har 15 soniyada so'raydi)
+let agentsMem = null;
+const forgetAgents = () => (agentsMem = null);
+export async function loadAgents() {
+  if (agentsMem && Date.now() - agentsMem.at < 20_000) return agentsMem.list;
+  const db = await needDb();
+  const [legacy, snap, mainSet] = await Promise.all([getAgentKey(), db.collection('agents').limit(50).get(), readSetting('agent_main', { id: '' })]);
+  const list = [
+    ...(legacy.keyHash ? [{ id: LEGACY, keyHash: legacy.keyHash, keyHint: legacy.keyHint || '', createdAtMs: legacy.createdAtMs || 0, name: legacy.name || '' }] : []),
+    ...snap.docs.map((d) => ({ id: d.id, ...d.data() })).filter((a) => a.keyHash),
+  ];
+  const mainId = list.some((a) => a.id === mainSet.id) ? mainSet.id : list[0]?.id || '';
+  for (const a of list) a.main = a.id === mainId;
+  agentsMem = { at: Date.now(), list };
+  return list;
+}
+const mainOf = (list) => list.find((a) => a.main)?.id || '';
+const newKey = () => `oqa_${crypto.randomBytes(24).toString('base64url')}`;
+
+// Yangi kompyuter: birinchisi — "main" (eski joyda), keyingilari — agents/{id}
+export async function createAgent(name = '') {
+  const key = newKey();
+  const legacy = await getAgentKey();
+  const now = Date.now();
+  let id = LEGACY;
+  if (!legacy.keyHash) {
+    await writeSetting('agent', { keyHash: sha(key), keyHint: key.slice(4, 10), createdAtMs: now, name: str(name, 40) });
+  } else {
+    const db = await needDb();
+    if ((await db.collection('agents').limit(50).get()).size >= 30) throw new AppError(409, 'Kompyuterlar juda ko‘p (30 tagacha). Keraksizlarini o‘chiring.');
+    id = `pc${crypto.randomBytes(5).toString('hex')}`;
+    await db.collection('agents').doc(id).set({ keyHash: sha(key), keyHint: key.slice(4, 10), createdAtMs: now, name: str(name, 40) });
+  }
+  forgetAgents();
+  return { id, key };
+}
+
+// Shu kompyuterning kalitini yangilash (masalan, faylni qayta yuklab olish): eski fayl ishlashdan to'xtaydi
+export async function rekeyAgent(id) {
+  const key = newKey();
+  const now = Date.now();
+  if (id === LEGACY) {
+    const legacy = await getAgentKey();
+    if (!legacy.keyHash) throw new AppError(404, 'Kompyuter topilmadi.');
+    await writeSetting('agent', { ...legacy, keyHash: sha(key), keyHint: key.slice(4, 10), createdAtMs: now });
+  } else {
+    const db = await needDb();
+    const ref = db.collection('agents').doc(String(id || ''));
+    if (!AGENT_ID_RE.test(String(id || '')) || !(await ref.get()).exists) throw new AppError(404, 'Kompyuter topilmadi.');
+    await ref.update({ keyHash: sha(key), keyHint: key.slice(4, 10), createdAtMs: now });
+  }
+  forgetAgents();
+  return { id, key };
+}
+
+// Eski nom: yangi kompyuter kaliti (bitta kompyuter bo'lsa — o'sha kompyuter qayta yuklab oladi)
 export async function newAgentKey() {
-  const key = `oqa_${crypto.randomBytes(24).toString('base64url')}`;
-  await writeSetting('agent', { keyHash: sha(key), keyHint: key.slice(4, 10), createdAtMs: Date.now() });
-  return key;
+  const legacy = await getAgentKey();
+  return (legacy.keyHash ? await rekeyAgent(LEGACY) : await createAgent()).key;
 }
 
 // Kompyuter dasturi (Oqtosh Kassa) uchun ulash kodi: admin panelda ko'rsatiladi, dasturda kiritiladi (10 daqiqa, bir marta)
@@ -66,31 +126,86 @@ export async function pairWithCode(code) {
     throw new AppError(403, 'Kod noto‘g‘ri.');
   }
   await writeSetting('agent_pair', { codeHash: '', expiresAtMs: 0, tries: 0 });
-  return { key: await newAgentKey() };
+  // har bir ulangan kompyuter — alohida (avvalgi kompyuterlar ishlashda davom etadi)
+  const { key } = await createAgent();
+  return { key };
 }
 
-export async function revokeAgent() {
-  await writeSetting('agent', { keyHash: '', keyHint: '', createdAtMs: 0 });
+// Kompyuterni o'chirish (kaliti bekor bo'ladi). id berilmasa — hammasi
+export async function revokeAgent(id = '') {
+  const db = await needDb();
+  const ids = id ? [String(id)] : (await loadAgents()).map((a) => a.id);
+  for (const x of ids) {
+    if (x === LEGACY) await writeSetting('agent', { keyHash: '', keyHint: '', createdAtMs: 0 });
+    else if (AGENT_ID_RE.test(x)) await db.collection('agents').doc(x).delete().catch(() => {});
+    await statusRef(db, x).delete().catch(() => {});
+  }
+  forgetAgents();
   return { ok: true };
 }
 
+export async function setMainAgent(id) {
+  const list = await loadAgents();
+  if (!list.some((a) => a.id === id)) throw new AppError(404, 'Kompyuter topilmadi.');
+  await writeSetting('agent_main', { id, changedAtMs: Date.now() });
+  forgetAgents();
+  return { ok: true, mainId: id };
+}
+
+export async function renameAgent(id, name) {
+  const db = await needDb();
+  const list = await loadAgents();
+  if (!list.some((a) => a.id === id)) throw new AppError(404, 'Kompyuter topilmadi.');
+  const clean = str(name, 40);
+  if (id === LEGACY) await writeSetting('agent', { ...(await getAgentKey()), name: clean });
+  else await db.collection('agents').doc(id).update({ name: clean });
+  forgetAgents();
+  return { ok: true };
+}
+
+// Kalit bo'yicha qaysi kompyuter: { id, main, ... }
 export async function requireAgent(request) {
   const key = String(request.headers.get('x-oq-agent') || '');
-  const a = await getAgentKey();
-  if (!key || !a.keyHash || !safeEqual(sha(key), a.keyHash)) throw new AppError(401, 'Printer dasturi kaliti eskirgan. Admin panel → Tayyorlash joylari → dasturni qayta yuklab oling.');
+  const h = key ? sha(key) : '';
+  const a = h ? (await loadAgents()).find((x) => safeEqual(h, x.keyHash)) : null;
+  if (!a) throw new AppError(401, 'Printer dasturi kaliti eskirgan. Admin panel → Kompyuterlar → shu kompyuterni qayta ulang.');
   return a;
 }
 
 /* ───────── Holat ───────── */
 
-const statusRef = (db) => db.collection('agent_status').doc('main');
-async function readStatus(db) {
-  const s = await statusRef(db).get();
+const statusRef = (db, id = LEGACY) => db.collection('agent_status').doc(String(id || LEGACY));
+async function readStatus(db, id = LEGACY) {
+  const s = await statusRef(db, id).get();
   return s.exists ? s.data() : {};
 }
+async function readStatuses(db, list) {
+  const out = new Map();
+  await Promise.all(list.map(async (a) => out.set(a.id, await readStatus(db, a.id))));
+  return out;
+}
+const isOnline = (a, s, now = Date.now()) => now - (s?.lastSeenMs || 0) < ONLINE_MS && (s?.lastSeenMs || 0) > (a.createdAtMs || 0);
 
-const printerId = (p) => (p.type === 'win'
-  ? `win-${crypto.createHash('sha1').update(String(p.name).toLowerCase()).digest('hex').slice(0, 12)}`
+// Printerni qaysi kompyuter chiqaradi: admin tanlagani → egasi (onlayn bo'lsa) → uni yaqinda ko'rgan boshqa onlayn kompyuter
+// → USB bo'lsa egasi (yoqilishini kutadi) → tarmoq printeri: egasi, egasi bo'lmasa asosiy kompyuter
+function routeOf(p, live, mainId, now = Date.now()) {
+  if (p.agentPin && live.has(p.agentPin)) return p.agentPin;
+  if (p.agentPin && p.type === 'win') return p.agentPin;
+  if (p.agentId && live.has(p.agentId)) return p.agentId;
+  const seen = Object.entries(p.seenBy || {}).filter(([id, ms]) => live.has(id) && now - ms < PRINTER_SEEN_MS).sort((a, b) => b[1] - a[1]);
+  if (seen.length) return seen[0][0];
+  return p.agentPin || p.agentId || mainId;
+}
+async function liveAgents(db) {
+  const list = await loadAgents();
+  const st = await readStatuses(db, list);
+  const now = Date.now();
+  return { list, st, live: new Set(list.filter((a) => isOnline(a, st.get(a.id), now)).map((a) => a.id)), mainId: mainOf(list) };
+}
+
+// USB (Windows) printer — kompyuterning o'ziniki: nomi bir xil bo'lsa ham har kompyuterda alohida
+const printerId = (p, agentId = LEGACY) => (p.type === 'win'
+  ? `win-${crypto.createHash('sha1').update(`${agentId && agentId !== LEGACY ? `${agentId}|` : ''}${String(p.name).toLowerCase()}`).digest('hex').slice(0, 12)}`
   : p.mac ? `net-${p.mac}` : `ip-${String(p.ip).replace(/\./g, '-')}${Number(p.port) && Number(p.port) !== 9100 ? `-${Number(p.port)}` : ''}`);
 
 const IP_RE = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
@@ -110,7 +225,8 @@ export function printerView(id, p, now = Date.now()) {
   return {
     id, type: p.type, label: p.label || '', name: p.label || auto, auto,
     ip: p.ip || '', port: p.port || 9100, mac: p.mac || '', model: p.model || '', winName: p.winName || '', driver: p.driver || '', winHost: p.winHost || '',
-    paper: p.paper === 58 ? 58 : 80, manual: Boolean(p.manual),
+    paper: p.paper === 58 ? 58 : 80, manual: Boolean(p.manual), agentId: p.agentId || '', agentPin: p.agentPin || '',
+    seenBy: Object.keys(p.seenBy || {}),
     found: now - (p.lastSeenMs || 0) < PRINTER_SEEN_MS, lastSeenAt: p.lastSeenMs ? new Date(p.lastSeenMs).toISOString() : '',
     lastPrintAt: p.lastPrintMs ? new Date(p.lastPrintMs).toISOString() : '',
     lastError: p.lastErrorMs > (p.lastPrintMs || 0) ? p.lastError || '' : '', lastErrorAt: p.lastErrorMs ? new Date(p.lastErrorMs).toISOString() : '',
@@ -121,9 +237,12 @@ export function printerView(id, p, now = Date.now()) {
 const list = (v) => (Array.isArray(v) ? v : Array.isArray(v?.value) ? v.value : v && typeof v === 'object' ? [v] : typeof v === 'string' && v ? [v] : []);
 
 // Dastur salomi: kompyuter haqida ma'lumot va topilgan printerlar ro'yxati
-export async function agentHello(body) {
+export async function agentHello(agent, body) {
+  if (!body && agent && !agent.keyHash) [agent, body] = [{ id: LEGACY, main: true }, agent]; // eski chaqiruv
   const db = await needDb();
   const now = Date.now();
+  const mainId = mainOf(await loadAgents());
+  const isMain = agent.id === mainId;
   const status = {
     host: str(body?.host, 60), user: str(body?.user, 60), version: str(body?.version, 20),
     ips: list(body?.ips).map(String).filter((ip) => IP_RE.test(ip)).slice(0, 8),
@@ -131,7 +250,7 @@ export async function agentHello(body) {
     lastSeenMs: now, helloAtMs: now, winRaw: body?.winRaw !== false,
   };
   if (body?.scanned) status.scanAtMs = now;
-  await statusRef(db).set(status, { merge: true });
+  await statusRef(db, agent.id).set(status, { merge: true });
 
   if (body?.scanned) {
     const col = db.collection('printers');
@@ -149,8 +268,13 @@ export async function agentHello(body) {
         if (!IP_RE.test(ip) || own.has(ip)) continue;
         p = { type: 'net', ip, port: portOf(raw.port), mac: cleanMac(raw.mac), model: str(raw.model, 120) };
       }
-      const id = printerId({ ...p, name: p.winName });
+      const id = printerId({ ...p, name: p.winName }, agent.id);
       const old = existing.get(id);
+      // kim chiqaradi: asosiy kompyuter ko'rsa — u; aks holda avvalgi egasi (yaqinda ko'rgan bo'lsa), bo'lmasa — shu kompyuter
+      const seenBy = { ...(old?.seenBy || {}), [agent.id]: now };
+      const owner = old?.agentId || '';
+      p.seenBy = seenBy;
+      p.agentId = !owner || owner === agent.id || isMain || now - (seenBy[owner] || 0) > PRINTER_SEEN_MS ? agent.id : owner;
       // avval MAC'siz (faqat IP bilan) yozilgan bo'lsa — nom va sozlamalari yangi yozuvga o'tadi
       let carry = {};
       if (!old && p.type === 'net' && p.mac) {
@@ -165,12 +289,14 @@ export async function agentHello(body) {
       await col.doc(id).set({ ...carry, ...p, lastSeenMs: now, ...(old ? {} : { foundAtMs: now }) }, { merge: true });
     }
   }
-  return agentReply(db, await readStatus(db));
+  return agentReply(db, await readStatus(db, agent.id), agent.id, isMain);
 }
 
-async function agentReply(db, status) {
+async function agentReply(db, status, agentId = LEGACY, isMain = true) {
   const r = await ringInfo();
-  const known = (await db.collection('printers').limit(200).get()).docs.map((d) => d.data()).filter((p) => p.type === 'net');
+  // shu kompyuter tekshirib turadigan printerlar: o'zi topganlari (asosiy kompyuter — egasi yo'qlari ham)
+  const known = (await db.collection('printers').limit(200).get()).docs.map((d) => d.data())
+    .filter((p) => p.type === 'net' && (p.agentId === agentId || p.agentPin === agentId || p.seenBy?.[agentId] || (isMain && !p.agentId)));
   return {
     ok: true,
     ring: r ? r.url : '',
@@ -183,25 +309,40 @@ async function agentReply(db, status) {
   };
 }
 
-export async function agentStatus() {
+const agentView = (a, s = {}, now = Date.now()) => ({
+  id: a.id, name: a.name || s.host || 'Kompyuter', label: a.name || '', main: Boolean(a.main),
+  installed: true, keyHint: a.keyHint || '', keyAt: a.createdAtMs ? new Date(a.createdAtMs).toISOString() : '',
+  online: isOnline(a, s, now), lastSeenAt: s.lastSeenMs ? new Date(s.lastSeenMs).toISOString() : '', host: s.host || '', version: s.version || '',
+  ips: s.ips || [], subnets: s.subnets || [], winRaw: s.winRaw !== false,
+  scanning: (s.scanAskMs || 0) > (s.scanAtMs || 0) && now - s.scanAskMs < 5 * 60_000,
+  scanAt: s.scanAtMs ? new Date(s.scanAtMs).toISOString() : '',
+});
+
+// Hamma kompyuterlar (asosiysi birinchi)
+export async function listAgents() {
   const db = await needDb();
-  const [key, s] = await Promise.all([getAgentKey(), readStatus(db)]);
+  const list = await loadAgents();
+  const st = await readStatuses(db, list);
   const now = Date.now();
-  return {
-    installed: Boolean(key.keyHash), keyHint: key.keyHint || '', keyAt: key.createdAtMs ? new Date(key.createdAtMs).toISOString() : '',
-    online: Boolean(key.keyHash) && now - (s.lastSeenMs || 0) < ONLINE_MS && (s.lastSeenMs || 0) > (key.createdAtMs || 0),
-    lastSeenAt: s.lastSeenMs ? new Date(s.lastSeenMs).toISOString() : '', host: s.host || '', version: s.version || '',
-    ips: s.ips || [], subnets: s.subnets || [], winRaw: s.winRaw !== false,
-    scanning: (s.scanAskMs || 0) > (s.scanAtMs || 0) && now - s.scanAskMs < 5 * 60_000,
-    scanAt: s.scanAtMs ? new Date(s.scanAtMs).toISOString() : '',
-  };
+  return list.map((a) => agentView(a, st.get(a.id), now)).sort((a, b) => Number(b.main) - Number(a.main) || Number(b.online) - Number(a.online) || a.name.localeCompare(b.name));
 }
 
-export async function askScan() {
+// Asosiy kompyuter holati (eski sahifalar uchun): kompyuter yo'q bo'lsa — installed: false
+export async function agentStatus() {
+  const all = await listAgents();
+  return all.find((a) => a.main) || all[0] || { installed: false, online: false, ips: [], subnets: [], winRaw: true, scanning: false };
+}
+
+// Printerlarni qidirish: berilgan kompyuterda, 'all' — hammasida, bo'sh — asosiy kompyuterda
+export async function askScan(id = '') {
   const db = await needDb();
-  await statusRef(db).set({ scanAskMs: Date.now() }, { merge: true });
+  const list = await loadAgents();
+  const ids = id === 'all' ? list.map((a) => a.id) : [id && list.some((a) => a.id === id) ? id : mainOf(list)].filter(Boolean);
+  if (!ids.length) throw new AppError(409, 'Hali hech bir kompyuter ulanmagan.');
+  const now = Date.now();
+  await Promise.all(ids.map((x) => statusRef(db, x).set({ scanAskMs: now }, { merge: true })));
   await ring();
-  return agentStatus();
+  return id === 'all' ? { agents: await listAgents() } : (await listAgents()).find((a) => a.id === ids[0]);
 }
 
 /* ───────── Printerlar (admin) ───────── */
@@ -227,8 +368,10 @@ export async function addManualPrinter(body) {
   const port = portOf(body?.port);
   const db = await needDb();
   const id = printerId({ type: 'net', ip, port });
-  await db.collection('printers').doc(id).set({ type: 'net', ip, port, mac: '', model: '', manual: true, label: str(body?.label, 40), paper: Number(body?.paper) === 58 ? 58 : 80, foundAtMs: Date.now() }, { merge: true });
-  await statusRef(db).set({ scanAskMs: Date.now() }, { merge: true });
+  const list = await loadAgents();
+  const agentId = list.some((a) => a.id === body?.agentId) ? body.agentId : mainOf(list);
+  await db.collection('printers').doc(id).set({ type: 'net', ip, port, mac: '', model: '', manual: true, label: str(body?.label, 40), paper: Number(body?.paper) === 58 ? 58 : 80, foundAtMs: Date.now(), ...(agentId ? { agentId } : {}) }, { merge: true });
+  if (agentId) await statusRef(db, agentId).set({ scanAskMs: Date.now() }, { merge: true });
   await ring();
   return { id };
 }
@@ -242,6 +385,12 @@ export async function updatePrinter(id, body) {
   if (body?.paper !== undefined) {
     if (![58, 80].includes(Number(body.paper))) throw new AppError(400, 'Qog‘oz eni 80 yoki 58 mm.');
     patch.paper = Number(body.paper);
+  }
+  // qaysi kompyuter chiqarsin ('' — avtomatik)
+  if (body?.agentPin !== undefined) {
+    const pin = String(body.agentPin || '');
+    if (pin && !(await loadAgents()).some((a) => a.id === pin)) throw new AppError(404, 'Kompyuter topilmadi.');
+    patch.agentPin = pin;
   }
   await ref.update(patch);
   return { ok: true };
@@ -265,15 +414,28 @@ export async function deletePrinter(id) {
 
 /* ───────── Cheklar navbati ───────── */
 
+// 🧪 Sinov nusxasi: printer dasturlari unga ulanmaydi — chek haqiqiy serverga uzatiladi ("SINOV" belgisi bilan).
+// fn(job) → { id, online } ; online — printer kompyuteri onlaynmi (haqiqiy serverdagi holat)
+let jobForwarder = null;
+const forwardedOnline = new Map();
+export function setJobForwarder(fn) {
+  jobForwarder = typeof fn === 'function' ? fn : null;
+}
+
 // Printerga chek: data — ESC/POS baytlari (base64). Dasturga qo'ng'iroq qilinadi.
 export async function queueAgentJob({ printerId: pid, kind, title, station = '', data, copies = 1, orderId = '', tabId = '', byName = '' }, { doRing = true } = {}) {
-  const db = await needDb();
   const now = Date.now();
   const job = {
     printerId: pid, kind, title: str(title, 80), station: str(station, 40), data, copies: Math.min(5, Math.max(1, Math.round(copies) || 1)),
     status: 'new', tries: 0, orderId, tabId, byName: str(byName, 60), createdAtMs: now,
     expiresAtMs: now + (kind === 'kitchen' ? KITCHEN_TTL : BILL_TTL),
   };
+  if (jobForwarder) {
+    const r = await jobForwarder(job);
+    if (typeof r?.online === 'boolean') forwardedOnline.set(pid, r.online);
+    return r?.id || '';
+  }
+  const db = await needDb();
   const ref = await db.collection('agent_jobs').add(job);
   if (doRing) await ring();
   return ref.id;
@@ -281,18 +443,24 @@ export async function queueAgentJob({ printerId: pid, kind, title, station = '',
 
 export const ringNow = ring;
 
-export async function agentOnline() {
+// Printerni chiqaradigan kompyuter onlaynmi (printer berilmasa — biror kompyuter onlaynmi)
+export async function agentOnline(printer = null) {
+  if (jobForwarder) return printer ? forwardedOnline.get(printer.id) ?? true : true;
   const db = await needDb();
-  const [key, s] = await Promise.all([getAgentKey(), readStatus(db)]);
-  return Boolean(key.keyHash) && Date.now() - (s.lastSeenMs || 0) < ONLINE_MS;
+  const { live, mainId } = await liveAgents(db);
+  if (!printer) return live.size > 0;
+  return live.has(routeOf(printer, live, mainId));
 }
 
-// Dastur: navbatdagi cheklar (printer manzili har safar yangidan — IP o'zgargan bo'lsa ham to'g'ri boradi)
-export async function agentJobs() {
+// Dastur: navbatdagi cheklar — faqat shu kompyuter chiqaradigan printerlarniki
+// (printer manzili har safar yangidan — IP o'zgargan bo'lsa ham to'g'ri boradi)
+export async function agentJobs(agent = { id: LEGACY, main: true }) {
   const db = await needDb();
   const now = Date.now();
-  const status = await readStatus(db);
-  if (now - (status.lastSeenMs || 0) > 60_000) await statusRef(db).set({ lastSeenMs: now }, { merge: true });
+  const status = await readStatus(db, agent.id);
+  if (now - (status.lastSeenMs || 0) > 60_000) await statusRef(db, agent.id).set({ lastSeenMs: now }, { merge: true });
+  const { live, mainId } = await liveAgents(db);
+  live.add(agent.id);
   const snap = await db.collection('agent_jobs').where('status', '==', 'new').limit(40).get();
   const jobs = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
     .filter((j) => j.expiresAtMs > now && !(j.retryAfterMs > now))
@@ -306,12 +474,13 @@ export async function agentJobs() {
       await db.collection('agent_jobs').doc(j.id).update({ status: 'error', error: 'printer o‘chirilgan', doneAtMs: now }).catch(() => {});
       continue;
     }
+    if (routeOf(p, live, mainId, now) !== agent.id) continue;
     out.push({
       id: j.id, title: ascii(j.title || ''), copies: j.copies || 1, data: j.data,
       printer: p.type === 'win' ? { type: 'win', name: p.winName } : { type: 'net', ip: p.ip, port: p.port || 9100, mac: p.mac || '' },
     });
   }
-  return { ...(await agentReply(db, status)), jobs: out };
+  return { ...(await agentReply(db, status, agent.id, agent.id === mainId)), jobs: out };
 }
 
 export async function agentFinish(jobId, body) {
@@ -374,7 +543,7 @@ export async function queueBill(printer, kind, data, { brand, footer, byName = '
     printerId: printer.id, kind, title, station: printer.kassaName || 'Kassa', byName, tabId: data?.id && (kind === 'tab' || kind === 'paid') ? data.id : '',
     data: billTicket({ kind, data, brand, footer, width: widthOf(printer), number, byName, fmt: await billFmt() }),
   });
-  return { id, station: { name: printerView(printer.id, printer).name, online: await agentOnline() } };
+  return { id, station: { name: printerView(printer.id, printer).name, online: await agentOnline(printer) } };
 }
 
 export async function testPrinter(id, { brand, footer, station = '' } = {}) {

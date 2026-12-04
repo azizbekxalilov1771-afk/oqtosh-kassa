@@ -14,6 +14,10 @@ const PAGES = {
   stollar: { title: 'Stollar', load: () => import('./pages/tables.js') },
   menyu: { title: 'Kg bilan sotiladigan taomlar', load: () => import('./pages/menu.js') },
   mehmonlar: { title: 'Mehmonlar', load: () => import('./pages/guests.js') },
+  kompyuterlar: { title: 'Kompyuterlar', load: () => import('./pages/computers.js') },
+  printerlar: { title: 'Chek printerlar', load: () => import('./pages/printers.js') },
+  kassalar: { title: 'Kassalar', load: () => import('./pages/kassas.js') },
+  sinov: { title: 'Sinov rejimi', load: () => import('./pages/sinov.js') },
   qurilmalar: { title: 'Qurilmalar', load: () => import('./pages/devices.js') },
   tayyorlash: { title: 'Tayyorlash joylari', load: () => import('./pages/kitchen.js') },
   chek: { title: 'Chek ko‘rinishi', load: () => import('./pages/receipt.js') },
@@ -330,7 +334,9 @@ async function enter() {
 }
 
 // yordamchi admin: Bosh panel doim, qolgani — super admin ochgan bo'limlar
-const pageAllowed = (p) => ctx.me?.role !== 'admin' || p === '' || (ctx.me.pages || []).includes(p);
+// eski ruxsatlar: "Qurilmalar va printer" / "Tayyorlash joylari" ochilgan yordamchi adminga yangi bo'limlar ham ochiq
+const PAGE_ALIAS = { kompyuterlar: ['qurilmalar'], printerlar: ['qurilmalar', 'tayyorlash'], kassalar: ['qurilmalar', 'tayyorlash'] };
+const pageAllowed = (p) => ctx.me?.role !== 'admin' || p === '' || p === 'sinov' || (ctx.me.pages || []).includes(p) || (PAGE_ALIAS[p] || []).some((x) => (ctx.me.pages || []).includes(x));
 
 /* ───────── Sahifalar ───────── */
 const key = () => location.hash.replace(/^#\/?/, '').split('?')[0];

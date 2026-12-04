@@ -64,7 +64,7 @@ export async function deviceAccess(request) {
   if (!safeEq(d.keyHash, sha(key))) return { id, status: 'other', kassaId: '' }; // boshqa qurilma shu ID bilan
   const status = d.access === 'approved' ? 'approved' : d.access === 'revoked' ? 'revoked'
     : d.access === 'pending' && Date.now() - (d.requestedAtMs || 0) < PENDING_MS ? 'pending' : 'none';
-  return { id, status, kassaId: status === 'approved' ? d.kassaId || '' : '', reqCode: status === 'pending' ? d.reqCode || '' : '' };
+  return { id, status, kassaId: status === 'approved' ? d.kassaId || '' : '', billPrinterId: status === 'approved' ? d.billPrinterId || '' : '', reqCode: status === 'pending' ? d.reqCode || '' : '' };
 }
 
 // Xodim so'rovlari oldidan: yoqilgan bo'lsa — faqat ruxsat berilgan qurilma
@@ -182,6 +182,19 @@ export async function setDeviceKassa(id, kassaId) {
   return { ok: true };
 }
 
+// Zaldagi qurilma (monoblok, ofitsiant telefoni) uchun hisob printeri: shu qurilmadan chiqarilgan stol hisobi
+// (faqat hisob — to'lov cheki emas) yonidagi printerdan chiqadi. '' — odatdagidek (kassa printeri)
+export async function setDeviceBillPrinter(id, printerId) {
+  const db = await needDb();
+  const ref = db.collection('devices').doc(String(id || ''));
+  if (!(await ref.get()).exists) throw new AppError(404, 'Qurilma topilmadi.');
+  const pid = str(printerId, 80);
+  if (pid && !(await db.collection('printers').doc(pid).get()).exists) throw new AppError(404, 'Printer topilmadi. Sahifani yangilang.');
+  await ref.update({ billPrinterId: pid });
+  forgetDeviceAccess(id);
+  return { ok: true };
+}
+
 // Admin ro'yxati uchun: ruxsat ma'lumotlari
 export function accessView(d, now = Date.now()) {
   const pending = d.access === 'pending' && d.keyHash && now - (d.requestedAtMs || 0) < PENDING_MS;
@@ -189,6 +202,6 @@ export function accessView(d, now = Date.now()) {
     access: pending ? 'pending' : d.access === 'approved' || d.access === 'revoked' ? d.access : 'none',
     reqCode: pending ? d.reqCode || '' : '', requestedAt: d.requestedAtMs ? new Date(d.requestedAtMs).toISOString() : '',
     app: d.app || appOf(d.ua || ''), appLabel: APP_LABEL[d.app || appOf(d.ua || '')] || '',
-    approvedAt: d.approvedAtMs ? new Date(d.approvedAtMs).toISOString() : '', approvedBy: d.approvedBy || '', kassaId: d.kassaId || '',
+    approvedAt: d.approvedAtMs ? new Date(d.approvedAtMs).toISOString() : '', approvedBy: d.approvedBy || '', kassaId: d.kassaId || '', billPrinterId: d.billPrinterId || '',
   };
 }

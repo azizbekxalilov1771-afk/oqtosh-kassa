@@ -369,6 +369,8 @@ dialog.k-dlg { width: min(520px, calc(100vw - 24px)); padding: 0; }
 .k-set-tile:hover { border-color: var(--cobalt); background: #1b2f4c; }
 .k-set-tile b { font-size: 30px; line-height: 1; }
 .k-set-tile strong { font-size: 17px; }
+.k-set-tile.k-set-sinov { border-color: rgb(245 196 0 / .6); background: rgb(245 196 0 / .08); }
+.k-set-tile.k-set-sinov:hover { border-color: #f5c400; background: rgb(245 196 0 / .16); }
 .k-set-tile span { color: var(--muted); font-size: 13.5px; line-height: 1.35; }
 
 /* ── telefon va kichik planshet ── */
@@ -672,6 +674,9 @@ body.staff-app {
 }
 .staff-app .app-tabs .nav-logout:hover { color: #ffb3b3; border-color: rgb(var(--bad-rgb) / .55); }
 .staff-app .app-tabs .nav-logout svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+.staff-app .app-tabs .nav-sinov { color: #ffe27a; border-color: rgb(245 196 0 / .45); }
+.staff-app .app-tabs .nav-sinov:hover { color: #1b1b1b; background: #f5c400; border-color: #f5c400; }
+.staff-app .app-tabs .nav-sinov b { font-size: 18px; line-height: 1; }
 .staff-app .scan-top {
   display: inline-flex; align-items: center; gap: 8px; min-height: 48px; padding: 0 18px; border-radius: var(--r);
   border: 0; background: var(--cobalt); color: #fff; font: 700 16px var(--body); cursor: pointer; touch-action: manipulation; flex: none;

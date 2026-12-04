@@ -12,6 +12,7 @@ import { draftOf, clearDraft, draftCount as kpDraftCount, lineSum as kpLineSum, 
 import { qtyEditDialog } from './qtyedit.js';
 import { openTabActions } from './tabactions.js';
 import { listenPulse, onPulse, withP, nextDelay } from './livepulse.js';
+import { sinovStatus, enterSinov, exitSinovHref } from './sinov.js';
 
 // Kassa paneli.
 //   #stollar   — zal bo'yicha stollar (band stol — summasi bilan), tepada: tasdiqlanmagan buyurtmalar va chaqiruvlar
@@ -32,7 +33,7 @@ const KP_LEAVE = { fn: null }; // hisob ekranidan chiqishda — yuborilmagan tao
 let profile = null;
 let viewTimer = null;
 const live = { items: [], calls: [], loaded: false };
-const TABS = ['cheklar', 'stollar', 'yetkazish', 'tarix', 'smena', 'sozlamalar', 'hisobot', 'ishhaqi', 'qarzlar', 'xarajat'];
+const TABS = ['cheklar', 'stollar', 'yetkazish', 'tarix', 'smena', 'sozlamalar', 'hisobot', 'ishhaqi', 'qarzlar', 'xarajat', 'taomlar'];
 let siteInfo = {};
 let hallKey = (() => {
   try {
@@ -493,7 +494,7 @@ async function checkShift() {
     noteShift(await api(withP('/api/kassa/shift?brief=1')));
   } catch {}
 }
-const shiftLocked = (tab = currentTab()) => SHIFT.gate && SHIFT.known && !SHIFT.open && !['smena', 'sozlamalar'].includes(tab);
+const shiftLocked = (tab = currentTab()) => SHIFT.gate && SHIFT.known && !SHIFT.open && !['smena', 'sozlamalar', 'taomlar'].includes(tab);
 // ochiq turgan oynada smena yopilib qolsa (boshqa kassada Z) — qulf oynasiga
 const relock = () => shiftLocked() && !document.querySelector('dialog[open]') && route();
 
@@ -1249,6 +1250,20 @@ async function ratesDialog(rows, onSaved) {
   });
 }
 
+/* ───────── 🍽 Menyu tahriri (alohida faylda — faqat ochilganda yuklanadi) ───────── */
+async function viewMenuEdit() {
+  const seq = renderSeq;
+  app.replaceChildren(el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
+  let mod;
+  try {
+    mod = await import('./menuedit.js');
+  } catch (e) {
+    return app.replaceChildren(el('p', { className: 'form-error', textContent: `Menyu tahririni ochib bo‘lmadi: ${e.message}` }));
+  }
+  if (seq !== renderSeq) return;
+  mod.mountMenuEdit(app, { back: backTo('sozlamalar'), onChanged: () => dropMenuCache(), gate });
+}
+
 /* ───────── Kassa sozlamalari (⚙) ───────── */
 function viewSettings() {
   const tile = (icon, title, text, href, on) => el(href ? 'a' : 'button', { className: 'k-set-tile', ...(href ? { href } : { type: 'button', onclick: on }) },
@@ -1261,11 +1276,31 @@ function viewSettings() {
     can('staff.expense') ? tile('👷', 'Ishchilar xarajati', 'Oshpaz, shashlikchi, ofitsiant… kim nima oldi (ovqat, sigaret, avans) — ish haqidan ushlanadi', '#xarajat') : '',
     can('wages.view') ? tile('💰', 'Xodimlar ish haqi', 'Ishlagan kunlar, xizmat foizi ulushi, kuryer yetkazishlari — kim qancha oladi', '#ishhaqi') : '',
     can('delivery.manage') ? tile('🛵', 'Yetkazib berish', 'Yetkazish buyurtmalari: to‘lov, kuryer, holat', '#yetkazish') : '',
+    can('menu.edit') ? tile('🍽', 'Menyu tahriri', 'Yangi taom, narx, stop-list; bo‘limlarni qo‘shish va o‘chirish', '#taomlar') : '',
     tile('🔁', 'Boshqa xodim kirishi', 'Smenani topshirish: hozirgi xodim chiqadi, keyingisi PIN bilan kiradi', '', logout),
   ].filter(Boolean);
+  const grid = el('div', { className: 'k-set-grid' }, ...tiles);
   app.replaceChildren(el('div', { className: 'k-set' },
     el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Kassa sozlamalari' }), backTo('cheklar')),
-    el('div', { className: 'k-set-grid' }, ...tiles)));
+    grid));
+  // 🧪 sinov (o'quv) rejimi — serverda sinov nusxasi bo'lsa
+  sinovStatus().then((s) => {
+    if (!s.on || !grid.isConnected) return;
+    const t = s.here
+      ? tile('🧪', 'Sinov rejimidan chiqish', 'Haqiqiy kassaga qaytish. Sinovda qilingan hamma narsa nusxada qoladi.', exitSinovHref('/xodim/kassa.html'))
+      : tile('🧪', 'Sinov (o‘quv) rejimi', 'Mashq uchun: buyurtma, to‘lov, smena — hammasi nusxada, haqiqiy hisobga tushmaydi', '', async (e) => {
+        const b = e.currentTarget;
+        const v = await choiceDialog('Sinov (o‘quv) rejimi', 'Kassa haqiqiy ma’lumotlarning nusxasida ochiladi. U yerdagi buyurtma va to‘lovlar haqiqiy hisobga tushmaydi. Chiqish — chap chetdagi sariq yorliqda.', [['go', '🧪 Kirish', 'btn-pay'], ['stay', 'Bekor', 'btn-ghost']]);
+        if (v !== 'go') return;
+        b.disabled = true;
+        enterSinov('/xodim/kassa.html').catch((err) => {
+          b.disabled = false;
+          if (!gate(err)) alert(err.message);
+        });
+      });
+    t.classList.add('k-set-sinov');
+    grid.append(t);
+  });
 }
 
 // 👷 Ishchilar xarajati: har bir ishchining "oynasi" — nima olgani (menyudan yoki naqd avans) yoziladi, oy bo'yicha jami.
@@ -2375,6 +2410,7 @@ function appMenu() {
     ['qarzlar', '📒', 'Qarzlar', can('debt.collect')],
     ['xarajat', '👷', 'Ishchilar xarajati', can('staff.expense')],
     ['ishhaqi', '💰', 'Xodimlar ish haqi', can('wages.view')],
+    ['taomlar', '🍽', 'Menyu tahriri', can('menu.edit')],
     ['sozlamalar', '⚙', 'Kassa sozlamalari', true],
   ].filter((x) => x[3]);
   let dlg = null;
@@ -2421,6 +2457,7 @@ function route() {
   if (tab === 'hisobot' && can('reports.view')) return viewReport();
   if (tab === 'ishhaqi' && can('wages.view')) return viewWages();
   if (tab === 'qarzlar' && can('debt.collect')) return viewDebts();
+  if (tab === 'taomlar' && can('menu.edit')) return viewMenuEdit();
   if (tab === 'stollar') return viewFloor();
   return viewChecks();
 }

@@ -74,16 +74,20 @@ yangilaydi, zipni o‘chiradi va yangi Setup.exe chiqaradi (barcha kompyuterlard
 
 ## 3. Printerlarni ulash
 
-1. Dasturda **Admin panel (F3)** → Google bilan kiring → **Tayyorlash joylari** → “🖥 Oqtosh Kassa dasturini ulash”.
+1. Dasturda **Admin panel (F3)** → kiring → **Kompyuterlar** → “➕ Yangi kompyuter ulash” → “🔑 Ulash kodini olish”.
 2. Chiqqan 8 belgili kodni dasturning bosh oynasidagi **Printer dasturi** qismiga yozing → **Ulash**.
-3. Dastur Wi‑Fi tarmoqdagi chek printerlarini (9100-port) va kompyuterga ulangan USB printerlarni o‘zi topadi.
-   “Sinov” tugmasi — printerdan qaysi printer ekani chiqadi.
-4. Admin panel → Tayyorlash joylari: Salat, Issiq ovqat, Somsa, Shashlik, Bar va **Kassa printeri**ni tanlang.
+   Birinchi ulangan kompyuter — **asosiy**; boshqa kompyuterlar (2-etaj kassasi, zaldagi monoblok) ham shu yo‘l bilan
+   alohida ulanadi, avvalgilari ishlashda davom etadi. Asosiyni “Kompyuterlar” bo‘limida almashtirish mumkin.
+3. Dastur o‘zi turgan Wi‑Fi tarmoqdagi chek printerlarini (9100-port) va kompyuterga ulangan USB printerlarni topadi.
+   Qidiruvni admin panelning o‘zidan ham (telefondan, istalgan internetdan) “🔎 Printer qidirish” bilan boshlash mumkin.
+4. Admin panel → **Chek printerlar**: printerlarga nom bering, “Sinov” bilan tekshiring.
+   **Tayyorlash joylari** — Salat, Issiq ovqat, Shashlik, Bar…; **Kassalar** — kassa printeri va zallar;
+   **Qurilmalar (ruxsat)** — zaldagi monoblok yoki telefonga o‘z hisob printeri (hisob kassaga bormasdan chiqadi).
 
 Dastur yopilsa ham soat yonida (tray) ishlab turadi va kompyuter yoqilganda o‘zi ishga tushadi — cheklar
 kassa oynasi ochiq bo‘lmasa ham chiqadi. Butunlay chiqish: tray → **Chiqish**.
 
-“Qurilmalar va printer” bo‘limidagi oddiy (HTML) cheklar uchun printer: bosh oyna → **Sozlamalar** → “Brauzer cheklari uchun printer”.
+Brauzer orqali chiqadigan oddiy (HTML) cheklar uchun printer: bosh oyna → **Sozlamalar** → “Brauzer cheklari uchun printer”.
 
 ## Asosiy kompyuter va ofitsiant terminallari
 

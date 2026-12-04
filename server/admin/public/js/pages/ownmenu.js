@@ -8,6 +8,7 @@ export async function render(root) {
   let { menu, status } = await api('/own/menu');
   const wrapBox = el('div', { className: 'stack' });
   let tab = 'taomlar';
+  let catOpen = false; // bo'limlar ro'yxati ochiq qolsin (o'zgarishdan keyin yopilib ketmasin)
 
   async function reload() {
     ({ menu, status } = await api('/own/menu'));
@@ -81,6 +82,45 @@ export async function render(root) {
     document.body.append(dlg);
     dlg.showModal();
     setTimeout(() => (isNew ? name.input : price.input).focus(), 30);
+  }
+
+  /* ───────── bo'limni o'chirish: taomlari bo'lsa — boshqa bo'limga ko'chirish yoki birga o'chirish ───────── */
+  function removeCategory(c, n) {
+    if (!n) {
+      if (!confirm(`“${c}” bo‘limi o‘chirilsinmi?`)) return;
+      return api('/own/categories', { method: 'PUT', body: { remove: c } }).then(reload).catch((err) => toast(err.message, 'error'));
+    }
+    const others = menu.categories.filter((x) => x !== c);
+    const target = el('select', {}, ...others.map((x) => el('option', { value: x, textContent: x })));
+    const how = (value, label, checked) => el('label', { className: 'radio-row' }, el('input', { type: 'radio', name: 'cat-del', value, checked }), el('span', { textContent: label }));
+    const err = el('p', { className: 'form-error', hidden: true });
+    const dlg = el('dialog', { className: 'edit-dialog' });
+    const go = btn('O‘chirish', (e) => {
+      const mode = dlg.querySelector('input[name="cat-del"]:checked')?.value;
+      if (mode === 'delete' && !confirm(`“${c}” va undagi ${n} ta taom butunlay o‘chirilsinmi?`)) return;
+      busy(e.currentTarget, 'O‘chirilmoqda…', async () => {
+        try {
+          const r = await api('/own/categories', { method: 'PUT', body: { remove: c, ...(mode === 'move' ? { moveTo: target.value } : { withItems: true }) } });
+          toast(r.moved ? `${r.moved} ta taom “${target.value}”ga ko‘chdi, bo‘lim o‘chirildi.` : `Bo‘lim va ${r.removedItems || 0} ta taom o‘chirildi.`);
+          dlg.close();
+          await reload();
+        } catch (ex) {
+          err.textContent = ex.message;
+          err.hidden = false;
+        }
+      });
+    }, 'btn-danger');
+    dlg.append(
+      el('h2', { textContent: `“${c}” bo‘limini o‘chirish` }),
+      el('p', { textContent: `Bo‘limda ${n} ta taom bor. Ular bilan nima qilamiz?` }),
+      el('div', { className: 'stack' },
+        others.length ? el('div', { className: 'radio-block' }, how('move', 'Boshqa bo‘limga ko‘chirish:', true), target) : '',
+        how('delete', `Taomlar bilan birga o‘chirish (${n} ta)`, !others.length)),
+      err,
+      el('div', { className: 'row wrap dialog-actions' }, go, btn('Bekor', () => dlg.close(), 'btn-ghost')));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
   }
 
   /* ───────── taomlar ro'yxati ───────── */
@@ -168,15 +208,19 @@ export async function render(root) {
               toast(err.message, 'error');
             }
           }, 'btn-ghost btn-small'),
-          n ? '' : btn('O‘chirish', async () => {
-            try {
-              await api('/own/categories', { method: 'PUT', body: { remove: c } });
-              await reload();
-            } catch (err) {
-              toast(err.message, 'error');
-            }
-          }, 'btn-text btn-small danger')));
+          btn('O‘chirish', () => removeCategory(c, n), 'btn-text btn-small danger')));
     });
+    const addCat = btn('+ Bo‘lim qo‘shish', async () => {
+      const name = prompt('Yangi bo‘lim nomi:');
+      if (!name || !name.trim()) return;
+      try {
+        await api('/own/categories', { method: 'PUT', body: { add: name.trim() } });
+        toast(`“${name.trim()}” bo‘limi qo‘shildi. Unga taom qo‘shilgach saytda ko‘rinadi.`);
+        await reload();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    }, 'btn-ghost btn-small');
 
     // 🥤 Tayyor ichimliklar (O‘zbekistonda sotiladigan) va ✍ barcha taomlarga izoh
     const noDesc = menu.items.filter((i) => !String(i.description || '').trim()).length;
@@ -213,7 +257,7 @@ export async function render(root) {
     return el('div', { className: 'stack' },
       quick,
       el('div', { className: 'row wrap align-center own-toolbar' }, q, filter, btn('+ Taom qo‘shish', () => editItem(null))),
-      el('details', { className: 'card cat-manager' }, el('summary', { textContent: `Bo‘limlar tartibi va nomlari (${menu.categories.length})` }), el('ul', { className: 'cat-list' }, catRows)),
+      el('details', { className: 'card cat-manager', open: catOpen, ontoggle: (e) => (catOpen = e.currentTarget.open) }, el('summary', { textContent: `Bo‘limlar: qo‘shish, tartibi, nomi, o‘chirish (${menu.categories.length})` }), el('ul', { className: 'cat-list' }, catRows), el('div', { className: 'row' }, addCat)),
       list);
   }
 

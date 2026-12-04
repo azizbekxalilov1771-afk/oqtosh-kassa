@@ -7,7 +7,7 @@ import { getOrderForStaff } from './orders.js';
 import { str } from './validate.js';
 import { noteStationIp } from './workplace.js';
 import { kassaPrinter, getKitchen, kassasOf } from './kitchen.js';
-import { queueBill } from './agent.js';
+import { queueBill, getPrinter, listPrinters } from './agent.js';
 import { ringInfo, ring } from './doorbell.js';
 import { billFmt } from './receipt-settings.js';
 import { text } from './validate.js';
@@ -132,11 +132,24 @@ export async function brandOf() {
 async function whereOf(request, data) {
   const a = request ? await deviceAccess(request).catch(() => null) : null;
   const fromKassa = String(request?.headers.get('x-oq-page') || '') === 'kassa';
-  return { kassaId: a?.kassaId || '', hall: fromKassa ? '' : data?.hall || data?.tableHall || '' };
+  return { kassaId: a?.kassaId || '', billPrinterId: a?.billPrinterId || '', deviceName: a?.billPrinterId ? await deviceNameOf(a.id) : '', hall: fromKassa ? '' : data?.hall || data?.tableHall || '' };
+}
+async function deviceNameOf(id) {
+  const db = await getDb();
+  const d = db ? await db.collection('devices').doc(id).get().catch(() => null) : null;
+  return d?.exists ? d.data().name || d.data().auto || '' : '';
 }
 
 async function createJob(db, kind, data, by, where = {}) {
   const printing = await getPrinting();
+  // zaldagi qurilmaning o'z hisob printeri (faqat stol hisobi): kassaga bormasdan, yonidagi printerdan
+  if (kind === 'tab' && where.billPrinterId) {
+    const own = await getPrinter(where.billPrinterId);
+    if (own) {
+      const r = await queueBill({ ...own, kassaName: where.deviceName || 'Zal' }, kind, data, { brand: await brandOf(), footer: printing.footer || '', byName: by.name || '', number: Date.now().toString(36).slice(-4).toUpperCase() });
+      return { ...r, kassa: where.deviceName || '', own: true };
+    }
+  }
   const kassa = await kassaPrinter(where);
   if (kassa) {
     const r = await queueBill(kassa, kind, data, { brand: await brandOf(), footer: printing.footer || '', byName: by.name || '', number: Date.now().toString(36).slice(-4).toUpperCase() });
@@ -173,7 +186,7 @@ export async function requestPrint(body, actor, { request, staff } = {}) {
   const db = await needDb();
   await ensureStation(db, request, staff).catch((e) => console.error('[printing] avto-printer:', e.message));
   const r = await requestPrintJob(db, body, actor, request);
-  if (await kassaPrinter()) return { ...r, self: false, agent: true };
+  if (r.own || (await kassaPrinter())) return { ...r, self: false, agent: true };
   // shu qurilmaning o'zi printer — sahifa navbatni darhol oladi
   return { ...r, self: Boolean(request && deviceIdOf(request) && deviceIdOf(request) === (await getPrinting()).stationId) };
 }
@@ -278,6 +291,7 @@ export async function listDevicesForAdmin() {
     items,
     lock: { enabled: Boolean((await getDeviceLock()).enabled) },
     kassas: kassasOf(k).map((x) => ({ id: x.id, name: x.name })),
+    printers: (await listPrinters().catch(() => [])).map((p) => ({ id: p.id, name: p.name, found: p.found })),
     printing: { stationId: printing.stationId, paper: printing.paper, footer: printing.footer },
     station: items.find((d) => d.station) || null,
     queue: recent.filter((j) => j.status === 'new').length,

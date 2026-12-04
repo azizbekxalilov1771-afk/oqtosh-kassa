@@ -146,6 +146,21 @@ onPrinterMoved(async (from, to) => {
   if (changed) await writeSetting('kitchen', { ...k, stations, kassaPrinterId, kassas });
 });
 
+// Menyu bo'limi nomi o'zgarsa yoki taomlari boshqa bo'limga ko'chsa — oshxona bo'limlari (qaysi printerga) ham ergashadi
+export async function renameKitchenCategory(from, to) {
+  if (!from || !to || from === to) return;
+  const k = await getKitchen();
+  let changed = false;
+  const swap = (list) => {
+    if (!Array.isArray(list) || !list.includes(from)) return list;
+    changed = true;
+    return [...new Set(list.map((c) => (c === from ? to : c)))];
+  };
+  const stations = (k.stations || []).map((s) => ({ ...s, categories: swap(s.categories) }));
+  const skip = { ...(k.skip || {}), categories: swap(k.skip?.categories) || [] };
+  if (changed) await writeSetting('kitchen', { ...k, stations, skip });
+}
+
 // Kassa cheklari (hisob, to'lov) printer dasturi orqali chiqadigan printer.
 // where: { kassaId (qurilma biriktirilgan kassa), hall (stol zali) } — bir nechta kassa bo'lsa, qaysinisi
 export async function kassaPrinter(where = {}) {

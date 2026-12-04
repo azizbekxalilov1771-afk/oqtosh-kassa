@@ -87,7 +87,7 @@ async function serveApp(req, res, name) {
 }
 
 const STAFF_PAGES = ['kassa.html', 'ofitsiant.html', 'kuryer.html', 'ombor.html', 'oshxona.html'];
-const STAFF_ONLY_JS = ['kassa.js', 'ofitsiant.js', 'kuryer.js', 'ombor.js', 'oshxona.js', 'floor.js', 'posorder.js', 'printagent.js', 'print-tick.js', 'pinlogin.js', 'perms.js', 'offline.js', 'devicegate.js'].map((f) => `js/${f}`);
+const STAFF_ONLY_JS = ['kassa.js', 'ofitsiant.js', 'kuryer.js', 'ombor.js', 'oshxona.js', 'floor.js', 'posorder.js', 'printagent.js', 'print-tick.js', 'pinlogin.js', 'perms.js', 'offline.js', 'devicegate.js', 'menuedit.js'].map((f) => `js/${f}`);
 const STAFF_ASSETS = ['styles.css', 'order.css', 'pos.css', 'kassa.css', 'oshxona.css', 'favicon.png', 'favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'logo.jpg', 'brand.css', 'sw.js', 'fonts.css'];
 
 // Boshqa brend (masalan yangi fastfud) shu kod bilan alohida nusxada ishlaganda:

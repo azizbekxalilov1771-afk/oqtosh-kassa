@@ -26,6 +26,7 @@ export const PERMS = [
     ['order.cancel', 'Buyurtmani butunlay bekor qilish (Mison’dan ham)'],
     ['kitchen.reprint', 'Oshxona chekini qayta chiqarish'],
     ['menu.stop', 'Stop-list: taomni “tugadi” deb belgilash (hamma ko‘radi)'],
+    ['menu.edit', 'Menyuni tahrirlash (kassada): yangi taom, narx, bo‘limlar'],
   ] },
   { group: 'Oshxona', items: [
     ['kitchen.ready', 'Oshxona: buyurtmani “tayyor” deb belgilash'],

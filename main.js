@@ -333,7 +333,8 @@ function buildMenu() {
         { label: 'Oshxona', click: () => openSection('oshxona') },
         { label: 'Kuryer', click: () => openSection('kuryer') },
         { type: 'separator' },
-        { label: 'Printerlarni sozlash', click: () => openSection('admin', '/tayyorlash') },
+        { label: 'Chek printerlar', click: () => openSection('admin', '/printerlar') },
+        { label: 'Kompyuterlar', click: () => openSection('admin', '/kompyuterlar') },
       ] : [{ label: 'Ofitsiant', accelerator: 'F2', click: () => openSection('ofitsiant') }, { label: 'Oshxona', click: () => openSection('oshxona') }]),
       { label: 'Yangilanishni tekshirish', click: () => checkUpdates(true) },
       { type: 'separator' },
@@ -466,7 +467,7 @@ function startAgent() {
     agent = null;
     agentStatus = { paired: false, keyBad: true, error: 'Kalit eskirgan — dasturni qayta ulang.' };
     toHome('oq:agent-status', agentStatus);
-    if (Notification.isSupported()) new Notification({ title: 'Printer dasturi uzildi', body: 'Admin panel → Tayyorlash joylari → “Oqtosh Kassa dasturini ulash” kodini qayta kiriting.', icon: ICON }).show();
+    if (Notification.isSupported()) new Notification({ title: 'Printer dasturi uzildi', body: 'Admin panel → Kompyuterlar → “Yangi kompyuter ulash” kodini qayta kiriting.', icon: ICON }).show();
   });
   agent.start();
   // USB printer yordamchisi oldindan tayyor turadi — birinchi chek ham kutmasdan chiqadi
@@ -845,7 +846,7 @@ ipcMain.handle('oq:server:open', serverCall((what) => {
   return false;
 }));
 
-/* ───────── masofadan o'chirish (Admin panel → Qurilmalar → Kompyuterlar) ─────────
+/* ───────── masofadan o'chirish (Admin panel → Kompyuterlar) ─────────
    Har bir dastur o'zining tasodifiy id va maxfiy kaliti bilan har 10 soniyada saytga "men yoqilganman" deydi.
    Admin "O'chirish" bossa — javobda buyruq keladi (3 daqiqa amal qiladi, keyin eskiradi): Windows'ning
    shutdown /s /t <5–60> buyrug'i (vaqtni admin tanlaydi), ekranda ogohlantirish va "Bekor qilish". Server kompyuteri o'chmaydi. */

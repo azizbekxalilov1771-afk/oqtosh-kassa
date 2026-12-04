@@ -3,6 +3,7 @@ import { getFirebaseApp } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
 import { adminEmails, verifyUser } from './auth.js';
 import { str } from './validate.js';
+import { notInSandbox } from './sandbox.js';
 
 // Owner (egasi) hisoblari: faqat hisobotlarni ko'radi (admin-sayt/owner). Admin panel → "Owner kirishi"da qo'shiladi.
 // Kirish — Firebase email + parol (admin yaratadi, email tasdiqlangan deb belgilanadi). settings/owners: { list: [{ email, name, addedAtMs }] }
@@ -18,7 +19,15 @@ async function fbAuth() {
   const app = await getFirebaseApp();
   if (!app) throw new AppError(503, 'Firebase ulanmagan.');
   const { getAuth } = await import('firebase-admin/auth');
-  return getAuth(app);
+  const auth = getAuth(app);
+  // Sinov nusxasi Firebase'dagi hisoblarni (ular haqiqiy sayt bilan umumiy) o'zgartirmasin — faqat o'qish
+  return new Proxy(auth, {
+    get(t, k) {
+      if (['createUser', 'updateUser', 'deleteUser', 'deleteUsers', 'setCustomUserClaims', 'revokeRefreshTokens', 'importUsers'].includes(k)) notInSandbox('admin hisoblari va parollarini o‘zgartirish');
+      const v = t[k];
+      return typeof v === 'function' ? v.bind(t) : v;
+    },
+  });
 }
 
 export async function listOwners() {
@@ -41,7 +50,8 @@ export const ADMIN_PAGES = [
   ['', 'Bosh panel'], ['hisobot', 'Hisobotlar (direktor hisoboti)'], ['buyurtmalar', 'Buyurtmalar'], ['yetkazish', 'Yetkazib berish'], ['mehmonlar', 'Mehmonlar'],
   ['shikoyatlar', 'Shikoyatlar'], ['menyu-tahrir', 'Menyu tahriri'], ['texkarta', 'Texnik kartalar'], ['menyu', 'Kg bilan sotiladigan'], ['misonsiz', 'Misonsiz ishlash'],
   ['stol-menyu', 'Bosma menyu dizayni'], ['stollar', 'Stollar'], ['xodimlar', 'Xodimlar va ruxsatlar'], ['tolovlar', 'To‘lovlar va smena'], ['ombor', 'Ombor'],
-  ['qurilmalar', 'Qurilmalar va printer'], ['tayyorlash', 'Tayyorlash joylari'], ['chek', 'Chek ko‘rinishi'], ['restoran', 'Restoran ma’lumotlari'],
+  ['kompyuterlar', 'Kompyuterlar (asosiy kompyuter)'], ['printerlar', 'Chek printerlar'], ['kassalar', 'Kassalar'],
+  ['qurilmalar', 'Qurilmalar (ruxsat)'], ['tayyorlash', 'Tayyorlash joylari'], ['chek', 'Chek ko‘rinishi'], ['restoran', 'Restoran ma’lumotlari'],
   ['manzillar', 'Manzillar'], ['yangiliklar', 'Yangiliklar'], ['bolimlar', 'Sayt bo‘limlari'],
 ];
 const PAGE_KEYS = ADMIN_PAGES.map(([k]) => k);

@@ -12,6 +12,7 @@ import { qtyEditDialog } from './qtyedit.js';
 import { openTabActions } from './tabactions.js';
 import { voidItemDialog } from './voiditem.js';
 import { listenPulse, onPulse, withP, nextDelay } from './livepulse.js';
+import { sinovStatus, enterSinov } from './sinov.js';
 
 // Ofitsiant sahifasi: Hozirgi (yangi + jarayondagi) · Stollar (band/bo'sh, hisob, "Mijoz ketdi") · Barchasi · Profil.
 // Mijozning QR kodi shu sahifani ochadi: /ofitsiant.html#o=<id>&t=<token>. Yangi buyurtma kelsa — ovoz va tebranish.
@@ -358,9 +359,30 @@ function sentBack(label = '') {
   document.body.append(t);
   setTimeout(() => t.remove(), 3000);
 }
+// 🧪 sinov (o'quv) rejimi — serverda sinov nusxasi bo'lsa pastki menyuda "Sinov" tugmasi (sinov ichida — sariq yorliqdagi "Chiqish")
+let sinovBtn = null;
+function addSinovButton(tabs) {
+  if (sinovBtn) return;
+  sinovBtn = true;
+  sinovStatus().then((s) => {
+    if (!s.on || s.here) return;
+    sinovBtn = el('button', { type: 'button', className: 'nav-logout nav-sinov', title: 'Sinov (o‘quv) rejimi — mashq uchun, haqiqiy hisobga tushmaydi' },
+      el('b', { textContent: '🧪', ariaHidden: 'true' }), el('span', { textContent: 'Sinov' }));
+    sinovBtn.addEventListener('click', () => {
+      if (!confirm('Sinov (o‘quv) rejimi: ilova haqiqiy ma’lumotlarning nusxasida ochiladi. Buyurtmalar oshxonaga bormaydi va haqiqiy hisobga tushmaydi. Kirilsinmi?')) return;
+      sinovBtn.disabled = true;
+      enterSinov('/xodim/ofitsiant.html').catch((e) => {
+        sinovBtn.disabled = false;
+        alert(e.message);
+      });
+    });
+    tabs.insertBefore(sinovBtn, $('#staff-logout'));
+  });
+}
 function paintTabs(tab) {
   const tabs = $('#staff-tabs');
   tabs.hidden = false;
+  addSinovButton(tabs);
   for (const a of tabs.querySelectorAll('a')) {
     if (a.dataset.tab === tab) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');

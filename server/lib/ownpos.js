@@ -169,15 +169,27 @@ export async function setAvailable(id, available) {
   return { ok: true };
 }
 
-// Bo'limlar: tartib, nomini o'zgartirish, rasm, bo'sh bo'limni o'chirish
-export async function saveCategories({ order, rename, remove, image }) {
-  const m = await needMenu();
+// Bo'limlar: yangi bo'lim, tartib, nomini o'zgartirish, rasm, o'chirish.
+// Taomli bo'limni o'chirish: moveTo — taomlar shu bo'limga ko'chadi, withItems — taomlar ham o'chadi.
+export async function saveCategories({ add, order, rename, remove, moveTo, withItems, image }) {
+  const m = add ? (await getOwnMenu()) || { items: [], categories: [], categoryImages: {} } : await needMenu();
   let { categories, items } = m;
+  const out = {};
+  if (add) {
+    const name = str(add, 60);
+    if (!name) throw new AppError(400, 'Bo‘lim nomini yozing.');
+    if (categories.some((c) => c.toLowerCase() === name.toLowerCase())) throw new AppError(409, `“${name}” bo‘limi bor.`);
+    if (categories.length >= 100) throw new AppError(400, 'Bo‘limlar juda ko‘p (100 tagacha).');
+    categories = [...categories, name];
+    out.added = name;
+  }
   const categoryImages = { ...(m.categoryImages || {}) };
   if (rename?.from && rename?.to) {
     const to = str(rename.to, 60);
     if (!to) throw new AppError(400, 'Bo‘lim nomini yozing.');
+    if (!categories.includes(rename.from)) throw new AppError(404, 'Bo‘lim topilmadi. Sahifani yangilang.');
     if (to !== rename.from && categories.includes(to)) throw new AppError(409, 'Bunday bo‘lim bor.');
+    out.renamed = { from: rename.from, to };
     categories = categories.map((c) => (c === rename.from ? to : c));
     items = items.map((i) => (i.category === rename.from ? { ...i, category: to } : i));
     if (categoryImages[rename.from]) {
@@ -186,7 +198,22 @@ export async function saveCategories({ order, rename, remove, image }) {
     }
   }
   if (remove) {
-    if (items.some((i) => i.category === remove)) throw new AppError(409, 'Bo‘limda taomlar bor — avval ularni o‘chiring yoki boshqa bo‘limga o‘tkazing.');
+    const inside = items.filter((i) => i.category === remove);
+    if (!categories.includes(remove) && !inside.length) throw new AppError(404, 'Bo‘lim topilmadi. Sahifani yangilang.');
+    if (inside.length) {
+      const to = moveTo ? str(moveTo, 60) : '';
+      if (to) {
+        if (to === remove) throw new AppError(400, 'Boshqa bo‘limni tanlang.');
+        if (!categories.includes(to)) categories = [...categories, to];
+        items = items.map((i) => (i.category === remove ? { ...i, category: to } : i));
+        out.moved = inside.length;
+      } else if (withItems === true) {
+        items = items.filter((i) => i.category !== remove);
+        out.removedItems = inside.length;
+      } else {
+        throw new AppError(409, `Bo‘limda ${inside.length} ta taom bor — ularni boshqa bo‘limga ko‘chiring yoki bo‘lim bilan birga o‘chiring.`);
+      }
+    }
     categories = categories.filter((c) => c !== remove);
     delete categoryImages[remove];
   }
@@ -202,7 +229,14 @@ export async function saveCategories({ order, rename, remove, image }) {
   }
   items = sortByCategories(items, categories);
   const saved = await saveMenu({ ...m, items, categories, categoryImages });
-  return { categories: saved.categories };
+  return { categories: saved.categories, ...out };
+}
+
+// Kassa/admin menyu o'zgarishlari jurnali (admin → Jurnal'da kim narxni o'zgartirgani ko'rinadi)
+export async function logMenuEdit(who, action, detail = '') {
+  const db = await getDb();
+  if (!db) return;
+  await db.collection('admin_log').add({ email: String(who || '').slice(0, 120), action, detail: String(detail).slice(0, 300), at: new Date() }).catch(() => {});
 }
 
 /* ───────── Stollar ───────── */

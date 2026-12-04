@@ -6,8 +6,8 @@ import { str } from './validate.js';
 import { getConfig, clearConfigCache, staffSiteUrl } from './config.js';
 import { getMenu, publicMenu, clearMenuMemory } from './menu.js';
 import { getMenuConfig, staffKgItems, allKgOn, hideUnitOn } from './menuconfig.js';
-import { setAvailable, clearOwnMemory } from './ownpos.js';
-import { getTables, publicTables } from './tables.js';
+import { setAvailable, clearOwnMemory, getOwnMenu, saveItem, deleteItem, saveCategories, logMenuEdit } from './ownpos.js';
+import { getTables, publicTables, clearTablesMemory } from './tables.js';
 import { kitchenBoard, markKitchenDone, tickKitchenItem } from './kitchenboard.js';
 import { listTechcards, saveTechcard, getKitchenStop, setItemStop, setProductStop } from './techcards.js';
 import { tableOccupancy, getCustomerTab, staffTableMap, getTabForStaff, closeTab, listTabs, mergeTabs, setTabWaiter, setTabService, setTabDiscount, assertTabOwner, setTabGuests, setTabNote, setTabCustomer } from './tabs.js';
@@ -30,8 +30,9 @@ import { startSmsLogin, verifySmsLogin } from './smslogin.js';
 import { smsConfigured } from './sms.js';
 import { sessionCookie, clearSessionCookie, currentCustomer, requireCustomer, assertSameOrigin } from './session.js';
 import { requireStaffAccess, need, needAny, permsFor } from './perms.js';
+import { sandboxStatus, sandboxEnterCookie } from './sandbox.js';
 import { UNITS, stockToday, listProducts, listSuppliers, saveProduct, saveSupplier, addReceipt, listMoves, deleteMove, saveCount, stockReport } from './stock.js';
-import { ensureMenuStock } from './supplier-presets.js';
+import { ensureMenuStock, menuStockSoon } from './supplier-presets.js';
 import { getShiftConfig, shiftReport, shiftBrief, openShift, cashOp, closeShift, listShifts, currentShiftId, shiftForPayment } from './shifts.js';
 import { kassaMethods, methodLabels } from './payments.js';
 import { listDebts, payDebt, debtOfPhone } from './debts.js';
@@ -52,7 +53,7 @@ import { requireAgent, agentHello, agentJobs, agentFinish, pairWithCode } from '
 import { saveAgentCameras } from './cameras.js';
 import { desktopPing, desktopAck } from './desktops.js';
 import { ownerReport } from './owner.js';
-import './kitchen.js'; // printer IP→MAC ko'chishida sozlamalarni yangilash uchun
+import { renameKitchenCategory } from './kitchen.js'; // (+ printer IP→MAC ko'chishida sozlamalarni yangilash)
 
 const PUBLIC_CACHE = { 'Cache-Control': 'public, max-age=30' };
 
@@ -197,9 +198,9 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
         return json({ ...(await pairWithCode((await readJson(request)).code)), ...(localMode() ? {} : { site: env('PUBLIC_SITE_URL').replace(/\/+$/, '') }) });
       }
       rateLimit(`agent:${ip}`, 240, 60_000);
-      await requireAgent(request);
-      if (route === '/api/print-agent/hello' && method === 'POST') return json(await agentHello(await readJson(request, 200_000)));
-      if (route === '/api/print-agent/jobs' && method === 'GET') return json(await agentJobs());
+      const agent = await requireAgent(request);
+      if (route === '/api/print-agent/hello' && method === 'POST') return json(await agentHello(agent, await readJson(request, 200_000)));
+      if (route === '/api/print-agent/jobs' && method === 'GET') return json(await agentJobs(agent));
       if (route === '/api/print-agent/cameras' && method === 'POST') return json(await saveAgentCameras(await readJson(request, 100_000)));
       if (parts[3] === 'jobs' && parts[4] && method === 'POST') return json(await agentFinish(parts[4], await readJson(request)));
       return json({ error: 'Topilmadi' }, 404);
@@ -384,6 +385,13 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       // ofitsiant faqat o'z stoliga kiradi (kassir va "boshqa stollar" ruxsati borlar — hammasiga)
       const onlyOwn = !staff.can.has('table.others') && !staff.can.has('page.kassa');
       const guardTab = (tabId) => (onlyOwn ? assertTabOwner(tabId, actor) : null);
+      // 🧪 Sinov (o'quv) rejimi: holat va kirish — kassir va ofitsiant mashq qiladi, haqiqiy hisobga ta'sir qilmaydi
+      if (route === '/api/staff/sinov' && method === 'GET') return json(sandboxStatus());
+      if (route === '/api/staff/sinov' && method === 'POST') {
+        assertSameOrigin(request);
+        const cookie = sandboxEnterCookie(request);
+        return json({ ok: true, already: !cookie }, 200, cookie ? { 'Set-Cookie': cookie } : {});
+      }
       const guardOrder = async (orderId) => {
         if (!onlyOwn) return;
         const o = await getOrderForStaff(orderId);
@@ -586,6 +594,55 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       if (route === '/api/kassa/payments' && method === 'GET') {
         const { clickPassReady } = await import('./clickpass.js');
         return json({ items: await kassaMethods(), clickPass: clickPassReady(await getConfig()) });
+      }
+      // 🍽 Menyu tahriri (kassada): yangi taom, narx, bo'limlar — "menu.edit" ruxsati, faqat o'z menyumiz (Misonsiz rejim)
+      if (parts[3] === 'menu-edit') {
+        need(staff, 'menu.edit');
+        const cfg = await getConfig();
+        if (route === '/api/kassa/menu-edit' && method === 'GET') {
+          const m = await getOwnMenu();
+          return json({ own: cfg.posMode === 'own', categories: m?.categories || [], items: (m?.items || []).map((i) => ({
+            id: i.id, name: i.name, category: i.category || '', price: i.price || 0, weight: i.weight || '', description: i.description || '',
+            available: i.available !== false, perKg: Boolean(i.perKg), staffOnly: Boolean(i.staffOnly), hasImage: Boolean(i.image), options: (i.options || []).length,
+          })) });
+        }
+        if (cfg.posMode !== 'own') throw new AppError(409, 'Hozir Mison rejimi — menyu Mison’da tahrirlanadi.');
+        rateLimit(`menuedit:${staff.id}`, 120, 60_000);
+        const who = `${actor.name} (kassa)`;
+        const changed = async () => {
+          clearOwnMemory();
+          clearMenuMemory();
+          clearTablesMemory();
+          menuStockSoon();
+        };
+        if (parts[4] === 'items' && parts[5] && parts.length === 6 && method === 'PUT') {
+          const id = decodeURIComponent(parts[5]);
+          const b = await readJson(request, 20_000);
+          const cur = id === 'new' ? null : ((await getOwnMenu())?.items || []).find((x) => x.id === id);
+          if (id !== 'new' && !cur) throw new AppError(404, 'Taom topilmadi. Sahifani yangilang.');
+          // kassada rasm tahrirlanmaydi — bor rasm saqlanib qoladi
+          const r = await saveItem(id, { ...b, image: cur?.image || '' });
+          await changed();
+          await logMenuEdit(who, id === 'new' ? 'own.item.add' : 'own.item.save', `${r.name} · ${r.price} so‘m${cur && cur.price !== r.price ? ` (avval ${cur.price})` : ''}`);
+          return json({ item: r });
+        }
+        if (parts[4] === 'items' && parts[5] && parts.length === 6 && method === 'DELETE') {
+          const id = decodeURIComponent(parts[5]);
+          const cur = ((await getOwnMenu())?.items || []).find((x) => x.id === id);
+          const r = await deleteItem(id);
+          await changed();
+          await logMenuEdit(who, 'own.item.delete', cur?.name || id);
+          return json(r);
+        }
+        if (route === '/api/kassa/menu-edit/categories' && method === 'PUT') {
+          const b = await readJson(request, 20_000);
+          const r = await saveCategories({ add: b.add, order: b.order, rename: b.rename, remove: b.remove, moveTo: b.moveTo, withItems: b.withItems === true });
+          if (r.renamed) await renameKitchenCategory(r.renamed.from, r.renamed.to).catch(() => {});
+          await changed();
+          await logMenuEdit(who, 'own.categories', [b.add && `+ ${b.add}`, b.rename && `${b.rename.from} → ${b.rename.to}`, b.remove && `− ${b.remove}${r.moved ? ` (${r.moved} taom → ${b.moveTo})` : r.removedItems ? ` (${r.removedItems} taom bilan)` : ''}`, b.order && 'tartib'].filter(Boolean).join(' · '));
+          return json(r);
+        }
+        throw new AppError(404, 'Topilmadi.');
       }
       // 👷 Ishchilar xarajati: kim nima oldi (menyudan yoki avans) — ish haqidan ushlanadi
       if (parts[3] === 'workers' || parts[3] === 'expenses') need(staff, 'staff.expense');
