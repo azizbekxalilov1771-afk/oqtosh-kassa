@@ -176,6 +176,7 @@ body[data-kscreen="order"] .k-topnav, body[data-kscreen="stollar"] .k-topnav { m
 .kp-line-n { display: grid; min-width: 0; overflow-wrap: anywhere; }
 .kp-line-n small { color: var(--muted); font-size: 12.5px; }
 .kp-line-n .line-note { color: #a35a00; }
+.kp-line-n .line-taken { color: #1a7f37; }
 .kp-line-s { display: grid; justify-items: end; gap: 1px; white-space: nowrap; }
 .kp-line-s b { font-weight: 600; font-variant-numeric: tabular-nums; }
 .kp-line-s small { color: #95a1b0; font-size: 11.5px; }
@@ -195,7 +196,9 @@ body[data-kscreen="order"] .k-topnav, body[data-kscreen="stollar"] .k-topnav { m
 .kp-sums-vals .kp-total { align-items: baseline; }
 .kp-sums-vals .kp-total dt { color: var(--ink); font: 700 1.05rem var(--body); }
 .kp-sums-vals .kp-total dd { font: 800 1.6rem/1.1 var(--body); }
-.kp-keys { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; padding: 6px 10px 10px; background: #fff; }
+.kp-keys { flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; padding: 6px 10px 10px; background: #fff; }
+.kp-key-btn.is-taken { font-size: .9rem; font-weight: 700; }
+.kp-key-btn.is-taken.is-on:not(:disabled) { background: var(--kx-green-2); border-color: var(--kx-green-2); color: #fff; }
 .kp-key-btn { min-height: 54px; border: 1px solid #cdd6e1; border-radius: 10px; background: #f6f8fb; color: var(--ink); font: 600 1.5rem/1 var(--body); cursor: pointer; touch-action: manipulation; }
 .kp-key-btn.is-num { font-size: 1.05rem; }
 .kp-key-btn.is-del:not(:disabled) { color: var(--kx-red); }

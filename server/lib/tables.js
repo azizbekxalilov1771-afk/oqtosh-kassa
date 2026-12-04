@@ -2,6 +2,9 @@ import { getDb } from './firebase.js';
 import { getConfig } from './config.js';
 import { posConfigured, resolvePointId, listTables, tableKey } from './pos.js';
 import { getOwnTables } from './ownpos.js';
+import { seatHall, seatLabel } from './seatlabel.js';
+
+export { seatHall, fixLabel } from './seatlabel.js';
 
 // Mison POS'dagi zallar va stollar (GET /reservations/halls). Kalitda stollar (bron) ruxsati bo'lishi kerak.
 // Mison tavsiyasi: taxminan soatiga bir yangilash. Firestore'da umumiy kesh (menu/tables), xotirada 10 daqiqa.
@@ -65,6 +68,7 @@ export function clearTablesMemory() {
 
 // Saytda ko'rinadigan nom: "Stol 5" (nom faqat raqam bo'lsa), aks holda Mison'dagidek; zal bir nechta bo'lsa — zal bilan
 export function tableLabel(halls, hall, table) {
+  if (seatHall(hall?.name)) return seatLabel(hall.name, table.name);
   const name = /^\d+$/.test(table.name) ? `Stol ${table.name}` : table.name;
   return halls.length > 1 && hall.name ? `${hall.name} · ${name}` : name;
 }

@@ -206,7 +206,7 @@ export function syncPrintAgent(info) {
 export async function sendToPrinter(body) {
   const r = await api('/api/staff/print', { method: 'POST', body: JSON.stringify(body) });
   if (r.self) return printHere();
-  if (r.agent) return r.station.online ? `Chek chiqyapti (${r.station.name}).` : 'Printer dasturi hozir oflayn — kassa kompyuteri yoqilganda chek chiqadi.';
+  if (r.agent) return r.station.online ? `Chek chiqyapti${r.kassa ? ` — ${r.kassa}` : ''} (${r.station.name}).` : 'Printer dasturi hozir oflayn — kassa kompyuteri yoqilganda chek chiqadi.';
   return r.station.online
     ? `Chek kassada chiqyapti (${r.station.name}).`
     : `Kassa kompyuteri hozir oflayn — yoqilganda chek chiqadi (30 daqiqa ichida).`;

@@ -1,4 +1,5 @@
 import { qrMatrix } from './qrcode.js';
+import { seatHall, seatLabel, fixLabel } from './seatlabel.js';
 // ESC/POS: termoprinterlarning o'z tili. Chek matni shu yerda baytlarga aylanadi va printer dasturi
 // (printer-agent) uni tarmoqdagi printerga (IP:9100) yoki USB printerga o'zgartirmasdan yuboradi.
 // Barcha printerlarda bir xil chiqishi uchun matn ASCII'ga o'giriladi: o‘ → o', kirill → lotin.
@@ -188,7 +189,14 @@ export class Ticket {
   }
 }
 
-const itemLine = (i) => (i.unit === 'kg' ? `${kg(i.qty)} ${i.name}` : `${i.qty} x ${i.name}`);
+// birligi yashirilgan ("hamma mahsulot" rejimi) — dona kabi: "0,35 x Jiz", "2 x Non"
+const qn = (q) => String(Math.round(q * 1000) / 1000).replace('.', ',');
+const showKg = (i) => i.unit === 'kg' && !i.noUnit;
+// Ofitsiant taomni oldin olib ketgan (chek chiqmasdan) — oshxona qayta tayyorlamasin
+const TAKEN_HEAD = '*** OLINDI ***';
+const TAKEN_LINE = '[OLINDI - TAYYORLAMANG]';
+const allTaken = (items) => items.length > 0 && items.every((i) => i.taken);
+const itemLine = (i) => (showKg(i) ? `${kg(i.qty)} ${i.name}` : `${qn(i.qty)} x ${i.name}`);
 const modsText = (m) => (m?.length ? m.map((x) => (x.qty > 1 ? `${x.name} x${x.qty}` : x.name)).join(', ') : '');
 const out = (t, preview) => (preview ? t.view : t.base64());
 
@@ -216,20 +224,24 @@ export function kitchenTicket({ station, order, items, width = 48, beep = false,
   const hall = String(order.tableHall || '').trim();
   let table = String(order.table || '').trim();
   if (hall && table.startsWith(hall)) table = table.slice(hall.length).replace(/^\s*[·•|-]\s*/, '').trim();
+  const seat = order.mode === 'table' && seatHall(hall); // kabina, hovli, karavat, ayvon: "Kabina 3" (zal alohida yozilmaydi)
   const where = order.mode === 'delivery' ? 'YETKAZIB BERISH'
     : order.mode === 'saboy' ? order.tableLabel || 'SABOY'
-      : /^\d+$/.test(table) ? `Stol ${table}` : table || order.tableLabel || 'Stol';
+      : seat ? seatLabel(hall, table || order.tableLabel)
+        : /^\d+$/.test(table) ? `Stol ${table}` : table || order.tableLabel || 'Stol';
   t.line(where, { bold: true, size: 2 });
-  if (f.showHall && hall && order.mode === 'table') t.line(hall);
+  if (f.showHall && hall && order.mode === 'table' && !seat) t.line(hall);
   if (order.takeaway && order.mode === 'table') t.line('*** SABOY (olib ketadi) ***', { bold: true });
   const left = [f.showNumber && `#${checkNoOf(order)}`, f.showTime && time(order.acceptedAtMs || order.createdAtMs)].filter(Boolean).join('  ');
   const right = f.showWaiter ? order.acceptedByName || order.createdByName || '' : '';
   if (left || right) t.pair(left, right);
   t.rule();
   const size = f.itemSize === 'big' ? 2 : f.itemSize === 'tall' ? 'tall' : 1;
+  if (!cancel && allTaken(items)) t.line(TAKEN_HEAD, { bold: true, size: 2, align: 'center' }).rule();
   items.forEach((i, n) => {
     if (n && f.separateItems) t.rule('.');
     t.line(itemLine(i), { bold: true, size });
+    if (i.taken && !cancel) t.line(`   ${TAKEN_LINE}`, { bold: true });
     const m = f.showMods ? modsText(i.mods) : '';
     if (m) t.line(`   + ${m}`);
     if (i.note) t.line(`   >> ${i.note}`, { bold: true });
@@ -243,10 +255,12 @@ function whereOf(order) {
   const hall = String(order.tableHall || '').trim();
   let table = String(order.table || '').trim();
   if (hall && table.startsWith(hall)) table = table.slice(hall.length).replace(/^\s*[·•|-]\s*/, '').trim();
+  const seat = order.mode === 'table' && seatHall(hall); // kabina, hovli, karavat, ayvon: "Kabina 3" (zal alohida yozilmaydi)
   const where = order.mode === 'delivery' ? 'YETKAZISH'
     : order.mode === 'saboy' ? order.tableLabel || 'SABOY'
-      : /^\d+$/.test(table) ? `Stol ${table}` : table || order.tableLabel || 'Stol';
-  return { hall, where };
+      : seat ? seatLabel(hall, table || order.tableLabel)
+        : /^\d+$/.test(table) ? `Stol ${table}` : table || order.tableLabel || 'Stol';
+  return { hall: seat ? '' : hall, where };
 }
 
 // Hamma yozuv katta: 80 mm qog'ozda qatorga 24 harf, 58 mm da — 16
@@ -269,9 +283,11 @@ function kitchenBig({ station, order, items, width, beep, reprint, cancel, resto
   const who = f.showWaiter ? order.acceptedByName || order.createdByName || '' : '';
   if (when || who) t.line([when, who].filter(Boolean).join('  '), { size: 2 });
   t.rule();
+  if (!cancel && allTaken(items)) t.line(TAKEN_HEAD, { ...B, align: 'center' }).rule();
   items.forEach((i, n) => {
     if (n && f.separateItems) t.rule('.');
     t.line(itemLine(i), B);
+    if (i.taken && !cancel) t.line(TAKEN_LINE, B);
     const m = f.showMods ? modsText(i.mods) : '';
     if (m) t.line(`+ ${m}`, { size: 2 });
     if (i.note) t.line(`>> ${i.note}`, B);
@@ -334,8 +350,8 @@ function tabItems(t, tab, f) {
       const name = i.name + (f.showMods && i.mods?.length ? ` (${modsText(i.mods)})` : '');
       if (f.showUnitPrice) {
         t.line(name);
-        t.pair(`   ${i.unit === 'kg' ? kg(i.qty) : `${i.qty} x ${num(i.qty ? i.sum / i.qty : i.sum)}`}`, num(i.sum));
-      } else t.pair(`${i.unit === 'kg' ? kg(i.qty) : `${i.qty} x`} ${name}`, num(i.sum));
+        t.pair(`   ${showKg(i) ? kg(i.qty) : `${qn(i.qty)} x ${num(i.unit === 'kg' && i.price ? i.price : i.qty ? i.sum / i.qty : i.sum)}`}`, num(i.sum));
+      } else t.pair(`${showKg(i) ? kg(i.qty) : `${qn(i.qty)} x`} ${name}`, num(i.sum));
     }
   };
   rows(tab.kind === 'saboy' ? away : hall);
@@ -477,7 +493,7 @@ export function billTicket({ kind, data, brand, footer, width = 48, number = '',
     return out(t.cut(), preview);
   } else if (kind === 'order' || kind === 'paidorder') {
     const o = data;
-    head(t, brand, f, kind === 'paidorder' ? "TO'LOV CHEKI" : 'BUYURTMA', o.mode === 'delivery' ? 'Yetkazish' : o.tableLabel || '');
+    head(t, brand, f, kind === 'paidorder' ? "TO'LOV CHEKI" : 'BUYURTMA', o.mode === 'delivery' ? 'Yetkazish' : fixLabel(o.tableLabel, o.tableHall) || '');
     t.line(`CHEK #${checkNoOf(o)}`, { align: 'center', bold: true, size: 2 });
     if (o.customerName) t.pair('Mijoz', `${o.customerName} ${o.mode === 'delivery' ? o.deliveryPhone || '' : o.customerPhone || ''}`.trim());
     if (o.mode === 'delivery' && o.address?.text) t.line(`Manzil: ${[o.address.text, o.address.apartment && `kv. ${o.address.apartment}`].filter(Boolean).join(', ')}`);

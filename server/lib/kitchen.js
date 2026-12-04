@@ -4,6 +4,7 @@ import { getDb } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
 import { getMenu } from './menu.js';
 import { str } from './validate.js';
+import { fixLabel } from './seatlabel.js';
 import { kitchenTicket, kitchenNoteTicket } from './escpos.js';
 import { getReceipt } from './receipt-settings.js';
 import { getPrinter, queueAgentJob, ringNow, onPrinterMoved } from './agent.js';
@@ -11,10 +12,14 @@ import { getPrinter, queueAgentJob, ringNow, onPrinterMoved } from './agent.js';
 // Tayyorlash joylari (oshxona bo'limlari): Salat, Issiq ovqat, Somsa, Shashlik...
 // Buyurtma qabul qilinganda har taom o'z bo'limiga boradi va o'sha bo'limning printeridan chiqadi.
 // Taom qaysi bo'limga borishini menyu kategoriyasi belgilaydi; alohida taomni boshqa bo'limga ham bog'lash mumkin.
-//   settings/kitchen: { enabled, stations: [...], otherStationId, kassaPrinterId, sources: { qr, staff, delivery },
+//   settings/kitchen: { enabled, stations: [...], otherStationId, kassaPrinterId, kassas: [...], sources: { qr, staff, delivery },
 //                       skip: { categories, items } — oshxonaga chiqmaydigan (masalan, tayyor ichimliklar) }
+// Kassalar (bir nechta bo'lishi mumkin — masalan 1-etaj va 2-etaj): kassas: [{ id, name, printerId, halls: [zal nomi] }].
+//   Hisob va to'lov cheki: kassa kompyuteri — o'z kassasining printeridan (cabinet → Qurilmalar'da biriktiriladi);
+//   ofitsiant telefondan — stol qaysi zalda bo'lsa, o'sha zal biriktirilgan kassaning printeridan; aks holda birinchi kassa.
+//   kassaPrinterId — eski (bitta kassa) sozlama: birinchi kassaning printeri bilan bir xil saqlanadi.
 
-const DEFAULT = { enabled: false, stations: [], otherStationId: '', kassaPrinterId: '', sources: { qr: true, staff: true, delivery: true }, skip: { categories: [], items: [] } };
+const DEFAULT = { enabled: false, stations: [], otherStationId: '', kassaPrinterId: '', kassas: [], sources: { qr: true, staff: true, delivery: true }, skip: { categories: [], items: [] } };
 export const getKitchen = () => readSetting('kitchen', DEFAULT);
 
 const SUGGEST = [
@@ -47,12 +52,34 @@ const cleanStation = (s, i) => ({
   on: s?.on !== false,
 });
 
+// Kassalar ro'yxati (eski sozlamada — bitta "Kassa")
+export function kassasOf(k) {
+  if (Array.isArray(k?.kassas) && k.kassas.length) return k.kassas;
+  return k?.kassaPrinterId ? [{ id: 'k1', name: 'Kassa', printerId: k.kassaPrinterId, halls: [] }] : [];
+}
+const cleanKassa = (x, i) => ({
+  id: /^[a-z0-9]{2,12}$/.test(String(x?.id || '')) ? String(x.id) : `k${crypto.randomBytes(3).toString('hex')}`,
+  name: str(x?.name, 30) || `Kassa ${i + 1}`,
+  printerId: str(x?.printerId, 60),
+  halls: [...new Set((Array.isArray(x?.halls) ? x.halls : []).map((h) => str(h, 60)).filter(Boolean))].slice(0, 40),
+});
+
+// Qaysi kassaning printeri: qurilma biriktirilgan kassa → stol zali → birinchi kassa
+export async function kassaFor({ kassaId = '', hall = '' } = {}) {
+  const list = kassasOf(await getKitchen());
+  if (!list.length) return null;
+  const h = String(hall || '').trim().toLowerCase();
+  return list.find((x) => kassaId && x.id === kassaId)
+    || (h && list.find((x) => (x.halls || []).some((n) => n.trim().toLowerCase() === h)))
+    || list[0];
+}
+
 export async function kitchenForAdmin() {
   const [k, menu] = await Promise.all([getKitchen(), getMenu().catch(() => ({ items: [], categories: [] }))]);
   const categories = menu.categories || [];
   const stations = k.stations?.length ? k.stations : suggestStations(categories);
   return {
-    ...k, stations, suggested: !k.stations?.length,
+    ...k, stations, kassas: kassasOf(k), suggested: !k.stations?.length,
     otherStationId: k.stations?.length ? k.otherStationId : stations.find((s) => s.name === 'Issiq ovqat')?.id || '',
     menu: { categories, items: (menu.items || []).map((i) => ({ id: String(i.id), name: i.name, category: i.category || '' })) },
   };
@@ -72,10 +99,22 @@ export async function saveKitchen(body) {
   }
   if (body.otherStationId !== undefined) next.otherStationId = str(body.otherStationId, 20);
   if (next.otherStationId && !next.stations.some((s) => s.id === next.otherStationId)) next.otherStationId = '';
-  if (body.kassaPrinterId !== undefined) {
+  if (body.kassas !== undefined) {
+    if (!Array.isArray(body.kassas) || body.kassas.length > 10) throw new AppError(400, 'Ko‘pi bilan 10 ta kassa.');
+    const ids = new Set();
+    next.kassas = body.kassas.map(cleanKassa).map((x) => {
+      while (ids.has(x.id)) x.id = `k${crypto.randomBytes(3).toString('hex')}`;
+      ids.add(x.id);
+      return x;
+    });
+    for (const x of next.kassas) if (x.printerId && !(await getPrinter(x.printerId))) throw new AppError(404, `“${x.name}” printeri topilmadi.`);
+    next.kassaPrinterId = next.kassas[0]?.printerId || '';
+  } else if (body.kassaPrinterId !== undefined) {
     const id = str(body.kassaPrinterId, 60);
     if (id && !(await getPrinter(id))) throw new AppError(404, 'Printer topilmadi.');
     next.kassaPrinterId = id;
+    // eski usul (bitta kassa) — birinchi kassaning printeri
+    if (next.kassas?.length) next.kassas = next.kassas.map((x, i) => (i === 0 ? { ...x, printerId: id } : x));
   }
   for (const s of next.stations) if (s.printerId && body.stations && !(await getPrinter(s.printerId))) s.printerId = '';
   if (body.skip) {
@@ -99,13 +138,22 @@ onPrinterMoved(async (from, to) => {
   });
   const kassaPrinterId = k.kassaPrinterId === from ? to : k.kassaPrinterId;
   if (kassaPrinterId !== k.kassaPrinterId) changed = true;
-  if (changed) await writeSetting('kitchen', { ...k, stations, kassaPrinterId });
+  const kassas = (k.kassas || []).map((x) => {
+    if (x.printerId !== from) return x;
+    changed = true;
+    return { ...x, printerId: to };
+  });
+  if (changed) await writeSetting('kitchen', { ...k, stations, kassaPrinterId, kassas });
 });
 
-// Kassa cheklari (hisob, to'lov) printer dasturi orqali chiqadigan printer
-export async function kassaPrinter() {
-  const k = await getKitchen();
-  return k.kassaPrinterId ? getPrinter(k.kassaPrinterId) : null;
+// Kassa cheklari (hisob, to'lov) printer dasturi orqali chiqadigan printer.
+// where: { kassaId (qurilma biriktirilgan kassa), hall (stol zali) } — bir nechta kassa bo'lsa, qaysinisi
+export async function kassaPrinter(where = {}) {
+  let x = await kassaFor(where);
+  if (!x?.printerId) x = kassasOf(await getKitchen()).find((y) => y.printerId); // tanlangan kassada printer yo'q — boshqasi
+  if (!x?.printerId) return null;
+  const p = await getPrinter(x.printerId);
+  return p ? { ...p, kassaName: x.name, kassaId: x.id } : null;
 }
 
 // Oshxonaga izoh ("tezroq", "achchiq bo'lmasin"…): tanlangan joylarga (bo'sh — hamma joyga) qisqa chek
@@ -179,7 +227,7 @@ export async function printKitchen(order, orderId, { source = 'qr', force = fals
         missing.push(g.station.name);
         continue;
       }
-      const where = order.mode === 'delivery' ? 'Yetkazish' : order.tableLabel || `Stol ${order.table || ''}`;
+      const where = order.mode === 'delivery' ? 'Yetkazish' : fixLabel(order.tableLabel, order.tableHall) || `Stol ${order.table || ''}`;
       await queueAgentJob({
         printerId: printer.id, kind: 'kitchen', station: g.station.name, title: `${cancel ? 'BEKOR ' : restore ? 'TIKLANDI ' : ''}#${order.checkNo || order.number} · ${where}`,
         data: kitchenTicket({ station: g.station.name.toUpperCase(), order, items: g.items, width: printer.paper === 58 ? 32 : 48, beep: g.station.beep || cancel || restore, reprint: force && !cancel && !restore, cancel, restore, fmt }),

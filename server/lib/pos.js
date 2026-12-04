@@ -208,7 +208,7 @@ const orderItems = (lines) => lines.map((i) => ({
   product_id: misonId(i.id),
   quantity: i.qty,
   ...(i.mods?.length ? { modifiers: i.mods.map((m) => ({ product_id: misonId(m.id), quantity: m.qty })) } : {}),
-  ...(i.note ? { comment: String(i.note).slice(0, 120) } : {}),
+  ...(i.note || i.taken ? { comment: [i.taken ? 'OLINDI - tayyorlamang' : '', i.note || ''].filter(Boolean).join(' · ').slice(0, 120) } : {}),
 }));
 const misonId = (id) => (/^\d+$/.test(String(id)) ? Number(id) : id);
 

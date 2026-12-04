@@ -4,12 +4,15 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
-  <title>Admin panel</title>
+  <title>Oqtosh Web — boshqaruv kabineti</title>
+  <meta name="description" content="Oqtosh Web — Oqtosh Restoran boshqaruv kabineti: buyurtmalar, menyu, xodimlar, kassa va hisobotlar bir joyda.">
+  <meta name="application-name" content="Oqtosh Web">
+  <meta property="og:site_name" content="Oqtosh Web">
+  <meta property="og:title" content="Oqtosh Web — boshqaruv kabineti">
+  <!--oq:seo-->
   <meta name="theme-color" content="#0b0b0d">
   <link rel="icon" href="/favicon.png" type="image/png">
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@600;700&family=Golos+Text:wght@400;500;600;700&family=Oswald:wght@500;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/fonts.css">
   <link rel="stylesheet" href="/admin.css">
   <link rel="stylesheet" href="/owner.css">
   <script type="module" src="/js/app.js"></script>
@@ -19,7 +22,7 @@
   <main class="gate" id="screen-setup" hidden>
     <div class="gate-card">
       <img class="gate-mark" src="/logo.jpg" alt="Oqtosh" width="96" height="96">
-      <h1>Admin panel</h1>
+      <h1>Oqtosh Web</h1>
       <p id="setup-text"></p>
     </div>
   </main>
@@ -28,7 +31,8 @@
   <main class="gate" id="screen-login" hidden>
     <form class="gate-card" id="login-form">
       <img class="gate-mark" src="/logo.jpg" alt="Oqtosh" width="96" height="96">
-      <h1>Admin panelga kirish</h1>
+      <h1>Oqtosh Web</h1>
+      <p class="gate-lead">Boshqaruv kabinetiga kirish</p>
       <button class="btn btn-block btn-google" type="button" id="google-login">Google hisobi bilan kirish</button>
       <p class="gate-or"><span>yoki email va parol bilan</span></p>
       <div class="field">
@@ -76,7 +80,7 @@
       </button>
       <a class="brand" href="#/">
         <img class="brand-mark" src="/logo.jpg" alt="" width="34" height="34">
-        Admin panel
+        Oqtosh Web
       </a>
       <div class="topbar-right">
         <button class="btn btn-small pin-offer" type="button" id="pin-offer" hidden>🔢 PIN bilan kirish</button>

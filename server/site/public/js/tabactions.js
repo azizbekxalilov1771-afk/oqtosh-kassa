@@ -106,7 +106,7 @@ export function openTabActions(tab, { meId = '', start = '', onChanged = () => {
     const sumOf = () => rows.reduce((s, r) => s + Math.round((r.i.sum * r.pick) / r.i.qty), 0);
     const lines = () => rows.filter((r) => r.pick).map((r) => ({ orderId: r.o.id, idx: r.i.idx, qty: r.pick }));
     const kgNum = (q) => String(Math.round(q * 1000) / 1000).replace('.', ',');
-    const pickText = (r) => (r.i.unit === 'kg' ? `${kgNum(r.pick)}/${kgNum(r.i.qty)} kg` : `${r.pick} / ${r.i.qty}`);
+    const pickText = (r) => (r.i.unit === 'kg' ? `${kgNum(r.pick)}/${kgNum(r.i.qty)}${r.i.noUnit ? '' : ' kg'}` : `${r.pick} / ${r.i.qty}`);
     const line = (r) => {
       const n = el('span', { className: 'split-n' });
       const li = el('li', { className: 'split-row' },

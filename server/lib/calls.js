@@ -4,6 +4,7 @@ import { getDb } from './firebase.js';
 import { getConfig } from './config.js';
 import { sendMessage, loginBot, escapeHtml } from './telegram.js';
 import { listStaff } from './customers.js';
+import { fixLabel } from './seatlabel.js';
 
 // "Ofitsiantni chaqirish": mijoz stolidan bosadi → stol ofitsiantiga (hali yo'q bo'lsa — barcha ofitsiantlarga)
 // Telegram xabari va ofitsiant sahifasida ovozli signal. Ofitsiant "Boraman" bosadi — mijoz buni ko'radi.
@@ -69,7 +70,7 @@ export async function openCalls(actorId, { all = false, p = '' } = {}) {
   });
   return rows
     .filter(({ t }) => t.call && !t.call.ackAtMs && Date.now() - t.call.atMs < LIVE_MS && (all || !t.waiterId || t.waiterId === actorId))
-    .map(({ id, t }) => ({ tabId: id, tableLabel: (t.tableLabels || []).join(' + '), ...callView(t.call), mine: t.waiterId === actorId, waiterName: t.waiterName || '' }))
+    .map(({ id, t }) => ({ tabId: id, tableLabel: (t.tableLabels || []).map((l) => fixLabel(l, t.hall)).join(' + '), ...callView(t.call), mine: t.waiterId === actorId, waiterName: t.waiterName || '' }))
     .sort((a, b) => a.at.localeCompare(b.at));
 }
 

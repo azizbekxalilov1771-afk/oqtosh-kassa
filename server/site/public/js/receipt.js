@@ -5,6 +5,8 @@ import { qrMatrix } from './vendor/qrcode.js';
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const num = (n) => String(Math.round(n || 0)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
 const kg = (q) => `${String(Math.round(q * 1000) / 1000).replace('.', ',')} kg`;
+const qn = (q) => String(Math.round(Number(q) * 1000) / 1000).replace('.', ',');
+const showKg = (i) => i.unit === 'kg' && !i.noUnit; // "hamma mahsulot" rejimida birligi yozilmaydi
 const when = (iso) => new Date(iso || Date.now()).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 const mods = (m) => (m?.length ? m.map((x) => (x.qty > 1 ? `${x.name} ×${x.qty}` : x.name)).join(', ') : '');
 
@@ -32,8 +34,8 @@ let F = FMT;
 const itemRows = (items) => mergeItems(items).map((i) => {
   const mods = F.showMods && i.mods ? ` <small>(${esc(i.mods)})</small>` : '';
   return F.showUnitPrice
-    ? `<div class="item"><div class="name">${esc(i.name)}${mods}</div>${row(i.unit === 'kg' ? kg(i.qty) : `${num(i.qty)} × ${num(i.price)}`, num(i.sum), 'qty')}</div>`
-    : `<div class="item">${row(`${i.unit === 'kg' ? kg(i.qty) : `${num(i.qty)} ×`} <span class="name">${esc(i.name)}</span>${mods}`, num(i.sum))}</div>`;
+    ? `<div class="item"><div class="name">${esc(i.name)}${mods}</div>${row(showKg(i) ? kg(i.qty) : `${qn(i.qty)} × ${num(i.price)}`, num(i.sum), 'qty')}</div>`
+    : `<div class="item">${row(`${showKg(i) ? kg(i.qty) : `${qn(i.qty)} ×`} <span class="name">${esc(i.name)}</span>${mods}`, num(i.sum))}</div>`;
 }).join('');
 
 function head(job, title, right) {

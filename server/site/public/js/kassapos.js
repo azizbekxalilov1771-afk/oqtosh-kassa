@@ -11,7 +11,7 @@ export const draftOf = (tabId) => {
   return DRAFTS.get(tabId);
 };
 export const clearDraft = (tabId) => DRAFTS.set(tabId, []);
-export const draftCount = (tabId) => (DRAFTS.get(tabId) || []).reduce((s, l) => s + (l.kg ? 1 : l.qty), 0);
+export const draftCount = (tabId) => (DRAFTS.get(tabId) || []).reduce((s, l) => s + (l.kg && !(l.kgAll && Number.isInteger(l.qty)) ? 1 : l.qty), 0);
 export const lineSum = (l) => l.amount || Math.round(l.price * l.qty);
 export const kgText = (q) => `${String(Math.round(q * 1000) / 1000).replace('.', ',')} kg`;
 
@@ -29,8 +29,8 @@ export async function lineFor(item) {
     return s + paid * (it?.price || 0);
   }, 0);
   const line = {
-    id: item.id, name: item.name, price: item.price + extra, qty: pick.qty, mods: pick.mods, cat: item.category || '',
-    kg: Boolean(item.byWeight), kgAll: Boolean(item.byWeight?.all), min: item.byWeight?.min || 0, step: item.byWeight?.step || 0.1,
+    id: item.id, name: item.name, price: item.price + extra, qty: pick.qty, amount: pick.amount || 0, mods: pick.mods, cat: item.category || '',
+    kg: Boolean(item.byWeight), kgAll: Boolean(item.byWeight?.all), noUnit: Boolean(item.byWeight?.noUnit), min: item.byWeight?.min || 0, step: item.byWeight?.step || 0.1,
     modNames: pick.mods.map((m) => modItems.find((x) => x.id === m.id)?.name).filter(Boolean).join(', '),
   };
   line.key = lineKey(line);
@@ -38,9 +38,9 @@ export async function lineFor(item) {
 }
 // bir xil taom (izohsiz) — o'sha qatorga qo'shiladi
 export function addLine(draft, line) {
-  const same = (!line.kg || line.kgAll) && draft.find((l) => l.key === line.key && !l.note);
+  const same = (!line.kg || line.kgAll) && draft.find((l) => l.key === line.key && !l.note && !l.taken);
   if (same) {
-    same.qty = Math.min(50, Math.round((same.qty + (line.kg ? line.qty : 1)) * 1000) / 1000);
+    same.qty = Math.min(line.kgAll ? 999 : 50, Math.round((same.qty + (line.kg ? line.qty : 1)) * 1000) / 1000);
     same.amount = 0;
     return same;
   }
@@ -50,7 +50,7 @@ export function addLine(draft, line) {
 export async function sendDraft(tab, draft, { takeaway = false, comment = '' } = {}) {
   return api('/api/staff/orders/new', {
     method: 'POST',
-    body: JSON.stringify({ ...(tab.isNew ? { target: tab.newTarget, tableId: tab.tableId } : { target: 'tab', tabId: tab.id }), takeaway, comment, items: draft.map((l) => ({ id: l.id, ...(l.amount ? { amount: l.amount } : { qty: l.qty }), mods: l.mods, ...(l.note ? { note: l.note } : {}) })) }),
+    body: JSON.stringify({ ...(tab.isNew ? { target: tab.newTarget, tableId: tab.tableId } : { target: 'tab', tabId: tab.id }), takeaway, comment, items: draft.map((l) => ({ id: l.id, ...(l.amount ? { amount: l.amount } : { qty: l.qty }), mods: l.mods, ...(l.note ? { note: l.note } : {}), ...(l.taken ? { taken: true } : {}) })) }),
   });
 }
 
@@ -62,7 +62,7 @@ function tile(item, onPick) {
     title: `${item.name} — ${formatPrice(item.price)}${item.byWeight ? ' / kg' : ''}`, onclick: () => onPick(item),
   });
   b.append(el('span', { className: 'kp-tile-pic' }, item.image ? el('img', { src: item.image, alt: '', loading: 'lazy', decoding: 'async', onerror() { this.remove(); b.classList.remove('has-pic'); } }) : ''),
-    el('span', { className: 'kp-tile-price', textContent: `${money(item.price)}${item.byWeight ? '/kg' : ''}` }),
+    el('span', { className: 'kp-tile-price', textContent: `${money(item.price)}${item.byWeight && !item.byWeight.all ? '/kg' : ''}` }),
     el('span', { className: 'kp-tile-name', textContent: item.name }),
     off ? el('span', { className: 'kp-tile-tag', textContent: 'stop' }) : item.options?.length ? el('span', { className: 'kp-tile-tag', textContent: '+ tanlov' }) : '');
   return b;

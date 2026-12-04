@@ -666,7 +666,8 @@ dialog.scan-overlay::backdrop { background: #000; }
 .k-bill .bill { margin-top: 0; }
 .k-bill .list-head { margin-top: 0; }
 .print-only { display: none; }
-.k-toast { position: fixed; left: 50%; top: 150px; z-index: 60; transform: translateX(-50%); padding: 12px 20px; border-radius: 999px; background: var(--ishkor); color: #10180a; font-weight: 700; box-shadow: 0 12px 30px rgb(0 0 0 / .4); animation: pop .4s var(--ease) both; }
+.k-toast { position: fixed; left: 50%; top: 150px; z-index: 60; transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px); text-align: center; pointer-events: none; padding: 12px 20px; border-radius: 999px; background: var(--ishkor); color: #10180a; font-weight: 700; box-shadow: 0 12px 30px rgb(0 0 0 / .4); animation: k-toast-in .35s var(--ease) both; }
+@keyframes k-toast-in { 0% { opacity: 0; transform: translate(-50%, -8px) scale(.96); } }
 @media print {
   .print-only { display: block !important; }
   .no-print { display: none !important; }
@@ -883,6 +884,13 @@ input.switch:focus-visible { outline: 2px solid var(--focus); outline-offset: 2p
 .pin-clock strong { font: 600 clamp(1.6rem, 4.4vh, 2.4rem)/1 var(--display); color: var(--ink); font-variant-numeric: tabular-nums; }
 .pin-panel { display: grid; gap: clamp(8px, 1.6vh, 14px); padding: clamp(16px, 3vh, 26px); border-radius: 24px; background: var(--plate-hi); border: 1px solid var(--line); transition: opacity .2s; }
 .pin-panel.is-busy { opacity: .6; pointer-events: none; }
+/* Qurilmani ulash ekrani (admin ruxsat berguncha) */
+.device-gate { text-align: center; }
+.device-gate > p { margin: 0; }
+.device-gate-code { margin: 6px 0 !important; font: 700 clamp(2.6rem, 9vw, 3.6rem)/1 var(--display); letter-spacing: .06em; color: var(--gold-soft, #f3d27a); }
+.device-gate-list { margin: 4px auto 0; padding-left: 1.2em; text-align: left; display: grid; gap: 6px; max-width: 340px; }
+.device-gate-wait::before { content: ''; display: inline-block; width: 10px; height: 10px; margin-right: 8px; border-radius: 50%; background: currentColor; animation: dg-pulse 1.2s ease-in-out infinite; vertical-align: middle; }
+@keyframes dg-pulse { 50% { opacity: .25; } }
 .pin-panel h2 { margin: 0; font: 600 clamp(1.25rem, 3vh, 1.5rem) var(--display); text-align: center; }
 .pin-panel > p { margin: -4px 0 0; text-align: center; }
 .pin-dots { display: flex; justify-content: center; gap: 18px; padding: clamp(2px, 1vh, 8px) 0; }

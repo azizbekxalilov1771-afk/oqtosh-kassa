@@ -5,6 +5,7 @@ import { getKitchen, splitByStation } from './kitchen.js';
 import { liveItems } from './items.js';
 import { listTechcards, DEFAULT_TIME_MIN } from './techcards.js';
 import { str } from './validate.js';
+import { fixLabel } from './seatlabel.js';
 
 // Oshxona oynasi (KDS): qabul qilingan buyurtmalar tayyorlash joylari (Oshxona, Shashlik, Salat…) bo'yicha
 // "chipta"larga bo'linadi. Har chiptada muddat bor: taomlarning texnik kartasidagi eng uzun tayyorlash vaqti
@@ -56,14 +57,15 @@ async function tickets() {
     const at = o.acceptedAtMs || o.createdAtMs;
     const ticks = o.kitchenTicks || {};
     for (const g of groups) {
+      if (g.items.every((i) => i.taken)) continue; // hammasi oldin olingan ("olindi") — tayyorlanmaydi
       const due = Math.max(...g.items.map((i) => time.get(String(i.id)) || 0)) || DEFAULT_TIME_MIN;
       const done = o.kitchenDone?.[g.station.id] || null;
       out.push({
         key: `${d.id}:${g.station.id}`, orderId: d.id, number: o.checkNo || o.number || 0, orderNo: o.number || 0,
-        where: o.mode === 'delivery' ? '🛵 Yetkazish' : o.takeaway ? '↗ O‘zi bilan' : o.tableLabel || `Stol ${o.table || ''}`,
+        where: o.mode === 'delivery' ? '🛵 Yetkazish' : o.takeaway ? '↗ O‘zi bilan' : fixLabel(o.tableLabel, o.tableHall) || `Stol ${o.table || ''}`,
         mode: o.mode || 'table', waiterName: o.createdByName || o.acceptedByName || '', comment: o.comment || '',
         station: { id: g.station.id, name: g.station.name }, at: new Date(at).toISOString(), atMs: at, dueMin: due,
-        items: g.items.map((i) => ({ idx: i.idx, id: String(i.id), name: i.name, qty: i.qty, unit: i.unit || '', mods: (i.mods || []).map((m) => (m.qty > 1 ? `${m.name} ×${m.qty}` : m.name)), comment: i.comment || '', ready: Boolean(ticks[i.idx]) })),
+        items: g.items.map((i) => ({ idx: i.idx, id: String(i.id), name: i.name, qty: i.qty, unit: i.unit || '', noUnit: Boolean(i.noUnit), mods: (i.mods || []).map((m) => (m.qty > 1 ? `${m.name} ×${m.qty}` : m.name)), comment: i.note || i.comment || '', ...(i.taken ? { taken: true } : {}), ready: Boolean(ticks[i.idx] || i.taken) })),
         done: done ? { at: new Date(done.atMs).toISOString(), byName: done.byName || '', late: Boolean(done.late), minutes: Math.round((done.atMs - at) / 60000) } : null,
       });
     }

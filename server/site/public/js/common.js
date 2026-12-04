@@ -26,7 +26,7 @@ export function fmtDate(iso) {
 
 // Xodim sahifalarida brauzer o'z belgisini (qurilma ID) yuboradi — admin panel "Qurilmalar"da
 // shu bo'yicha asosiy kassa kompyuteri (chek printeri) tanlanadi. Mijoz sahifalarida yuborilmaydi.
-const STAFF_PAGE = /\/(ofitsiant|kassa|kuryer)\.html$/.exec(location.pathname)?.[1] || '';
+const STAFF_PAGE = /\/(ofitsiant|kassa|kuryer|ombor|oshxona)\.html$/.exec(location.pathname)?.[1] || '';
 export const deviceId = (() => {
   if (!STAFF_PAGE) return '';
   try {
@@ -34,6 +34,21 @@ export const deviceId = (() => {
     if (!/^[A-Za-z0-9_-]{16,40}$/.test(v || '')) {
       v = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b & 63]).join('');
       localStorage.setItem('oq_device', v);
+    }
+    return v;
+  } catch {
+    return '';
+  }
+})();
+// Qurilmaning maxfiy kaliti: admin ruxsat bergan qurilmani tanish uchun (faqat shu qurilmada saqlanadi).
+// Ruxsat yoqilgan bo'lsa, kalitsiz yoki ruxsatsiz qurilmada xodim sahifalari ishlamaydi (lib/devicelock.js).
+export const deviceKey = (() => {
+  if (!STAFF_PAGE) return '';
+  try {
+    let v = localStorage.getItem('oq_device_key');
+    if (!/^[A-Za-z0-9_-]{32,64}$/.test(v || '')) {
+      v = Array.from(crypto.getRandomValues(new Uint8Array(40)), (b) => 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_'[b & 63]).join('');
+      localStorage.setItem('oq_device_key', v);
     }
     return v;
   } catch {
@@ -67,23 +82,66 @@ export function netState(up) {
 }
 export const isNetUp = () => netUp;
 
+// Sekin/uzilib-ulanib turgan internet: so'rov abadiy osilib qolmaydi — vaqt tugasa bir marta qayta yuboriladi.
+// O'zgartiradigan so'rovlarga (buyurtma, to'lov…) noyob raqam (X-Oq-Req) qo'shiladi: qayta yuborilganda server
+// buni taniydi va ikkinchi marta bajarmaydi (bir buyurtma ikki marta oshxonaga ketmaydi) — birinchisining javobini qaytaradi.
+const READ_WAIT_MS = 12_000;
+const WRITE_WAIT_MS = 25_000;
+const reqId = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}-${Math.random().toString(36).slice(2)}`);
 export async function api(path, options = {}) {
   const headers = {};
   if (options.body) headers['Content-Type'] = 'application/json';
   const tgs = tgSession.get();
   if (tgs) headers['X-Oq-Session'] = tgs;
-  if (deviceId) Object.assign(headers, { 'X-Oq-Device': deviceId, 'X-Oq-Page': STAFF_PAGE });
+  if (deviceId) Object.assign(headers, { 'X-Oq-Device': deviceId, 'X-Oq-Page': STAFF_PAGE, ...(deviceKey ? { 'X-Oq-Device-Key': deviceKey } : {}) });
+  const write = !['GET', 'HEAD'].includes(String(options.method || 'GET').toUpperCase());
+  if (write) headers['X-Oq-Req'] = reqId();
   let res;
-  try {
-    res = await fetch(path, { ...options, headers });
-  } catch {
-    netState(false);
-    throw Object.assign(new Error('Internet yo‘q — server bilan aloqa uzildi.'), { status: 0, offline: true });
+  for (let attempt = 0; ; attempt++) {
+    const ac = new AbortController();
+    const outer = options.signal;
+    if (outer?.aborted) throw Object.assign(new Error('Bekor qilindi.'), { status: 0, aborted: true });
+    const stop = () => ac.abort();
+    outer?.addEventListener('abort', stop, { once: true });
+    const timer = setTimeout(stop, write ? WRITE_WAIT_MS : READ_WAIT_MS);
+    try {
+      res = await fetch(path, { ...options, headers, signal: ac.signal });
+      break;
+    } catch {
+      if (outer?.aborted) throw Object.assign(new Error('Bekor qilindi.'), { status: 0, aborted: true });
+      if (attempt >= 1) {
+        netState(false);
+        throw Object.assign(new Error('Internet yo‘q yoki juda sekin — server bilan aloqa uzildi.'), { status: 0, offline: true });
+      }
+      await new Promise((r) => setTimeout(r, 400));
+    } finally {
+      clearTimeout(timer);
+      outer?.removeEventListener('abort', stop);
+    }
   }
   netState(true);
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw Object.assign(new Error(data.error || 'Server bilan bog‘lanib bo‘lmadi.'), { status: res.status, code: data.code });
+  if (!res.ok) {
+    // qurilmaning ruxsati yo'q (yoki bekor qilindi) — ulash ekrani
+    if (data.code === 'device' && STAFF_PAGE) deviceGate();
+    throw Object.assign(new Error(data.error || 'Server bilan bog‘lanib bo‘lmadi.'), { status: res.status, code: data.code });
+  }
   return data;
+}
+
+// Xodim sahifasi ochilganda: qurilmaga ruxsat talab qilinsa va hali berilmagan bo'lsa — PIN o'rniga ulash ekrani
+let gateShown = false;
+function deviceGate() {
+  if (gateShown) return;
+  gateShown = true;
+  import('./devicegate.js').then((m) => m.showDeviceGate()).catch(() => { gateShown = false; });
+}
+if (STAFF_PAGE) {
+  api('/api/device').then((st) => {
+    if (st.enforced && st.status !== 'approved') deviceGate();
+    // qulf hali o'chiq: dastur/ilova o'zi ruxsat so'rab qo'yadi (ekranda hech narsa o'zgarmaydi) — admin oldindan ruxsat beradi
+    else if (!st.enforced && st.appOk && st.status === 'none') api('/api/device', { method: 'POST', body: '{}' }).catch(() => {});
+  }).catch(() => {});
 }
 
 // "Buyurtma berish" qayerga olib boradi: admin paneldagi havola, bo'sh bo'lsa buyurtma bo'limi

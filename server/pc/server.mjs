@@ -1,6 +1,6 @@
 // Oqtosh — server kompyuteri. Oqtosh Kassa dasturi (Windows) ichida alohida jarayon sifatida ishga tushadi:
 //   sayt   — 127.0.0.1:8780  → internetda https://oqtoshrestoran.uz        (Cloudflare Tunnel orqali)
-//   admin  — 127.0.0.1:8781  → internetda https://admin.oqtoshrestoran.uz  (admin panel, /xodim/ sahifalari)
+//   admin  — 127.0.0.1:8781  → internetda https://cabinet.oqtoshrestoran.uz (eski: admin.…) — admin panel, /xodim/ sahifalari
 // Ma'lumotlar Firestore'da emas, shu kompyuter diskida (lib/localdb.js). Netlify va Firebase limitlari yo'q.
 // Kod aynan Netlify'dagi bilan bir xil (lib/api.js, lib/admin-api.js) — faqat "server" qismi shu fayl.
 
@@ -10,6 +10,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import crypto from 'node:crypto';
+import { compressible, pickEncoding, compressStatic, compressNow, bodyFor, cacheFor } from './fastweb.mjs';
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
 const E = process.env;
@@ -24,6 +26,11 @@ const BIND = E.OQ_BIND || '127.0.0.1';
 const VPS = E.OQ_ROLE === 'vps'; // VPS (hosting): server restoran tarmog'ida emas
 const PUBLIC_URL = E.PUBLIC_SITE_URL.replace(/\/+$/, '');
 const STAFF_URL = E.STAFF_SITE_URL.replace(/\/+$/, '');
+// Asosiy admin manzili — cabinet.<domen>. Eski admin.<domen> ham ishlab turadi (dastur va ilovalar uchun),
+// cabinet DNS'i shu serverga ulangani o'zi tekshirilgach brauzer cabinet'ga o'tkaziladi.
+const OLD_ADMIN_HOST = /^https:\/\/admin\./.test(STAFF_URL) ? new URL(STAFF_URL).host : '';
+const CABINET_URL = String(E.CABINET_SITE_URL || (OLD_ADMIN_HOST ? STAFF_URL.replace('://admin.', '://cabinet.') : '')).replace(/\/+$/, '');
+const INSTANCE = crypto.randomBytes(8).toString('hex');
 const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version || '';
 
 const log = (...a) => console.log(new Date().toISOString(), ...a);
@@ -39,6 +46,8 @@ const { getConfig } = await import('../lib/config.js');
 const { complaintsBot } = await import('../lib/telegram.js');
 const { noteStationIp } = await import('../lib/workplace.js');
 const { invalidateLocal } = await import('../lib/pulse.js');
+
+const { appOf } = await import('../lib/devicelock.js');
 
 const db = await openLocalDb();
 const adminApi = createAdminApi();
@@ -78,8 +87,8 @@ async function serveApp(req, res, name) {
 }
 
 const STAFF_PAGES = ['kassa.html', 'ofitsiant.html', 'kuryer.html', 'ombor.html', 'oshxona.html'];
-const STAFF_ONLY_JS = ['kassa.js', 'ofitsiant.js', 'kuryer.js', 'ombor.js', 'oshxona.js', 'floor.js', 'posorder.js', 'printagent.js', 'print-tick.js', 'pinlogin.js', 'perms.js', 'offline.js'].map((f) => `js/${f}`);
-const STAFF_ASSETS = ['styles.css', 'order.css', 'pos.css', 'kassa.css', 'oshxona.css', 'favicon.png', 'favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'logo.jpg', 'brand.css', 'sw.js'];
+const STAFF_ONLY_JS = ['kassa.js', 'ofitsiant.js', 'kuryer.js', 'ombor.js', 'oshxona.js', 'floor.js', 'posorder.js', 'printagent.js', 'print-tick.js', 'pinlogin.js', 'perms.js', 'offline.js', 'devicegate.js'].map((f) => `js/${f}`);
+const STAFF_ASSETS = ['styles.css', 'order.css', 'pos.css', 'kassa.css', 'oshxona.css', 'favicon.png', 'favicon.svg', 'apple-touch-icon.png', 'icon-192.png', 'logo.jpg', 'brand.css', 'sw.js', 'fonts.css'];
 
 // Boshqa brend (masalan yangi fastfud) shu kod bilan alohida nusxada ishlaganda:
 //   OQ_BRAND_NAME — sahifalardagi "Oqtosh Restoran" o'rniga yoziladigan nom
@@ -133,7 +142,9 @@ const headersFor = (rules, p) => {
 function resolveStatic(kind, urlPath) {
   const rel = urlPath.replace(/^\/+/, '');
   if (kind === 'site') {
-    if (STAFF_PAGES.includes(rel)) return { redirect: `${STAFF_URL}/xodim/${rel}`, status: 301 };
+    // xodim sahifalari (kassa, ofitsiant…) ommaviy saytda umuman yo'q — faqat cabinet'da, dastur va ilovalar ichida
+    const page = rel.replace(/\.html$/, '').replace(/\/+$/, '');
+    if (STAFF_PAGES.includes(`${page}.html`) || /^xodim(\/|$)/.test(rel)) return null;
     if (STAFF_ONLY_JS.includes(rel) || rel === 'sw.js') return null;
     return { dir: SITE_DIR, rel };
   }
@@ -142,18 +153,18 @@ function resolveStatic(kind, urlPath) {
   if (rel === 'xodim' || rel === 'xodim/') return { redirect: '/xodim/kassa.html', status: 302 };
   if (rel.startsWith('xodim/')) {
     const r = rel.slice(6);
-    if (STAFF_PAGES.includes(r) || STAFF_ASSETS.includes(r) || r.startsWith('js/')) return { dir: SITE_DIR, rel: r };
+    if (STAFF_PAGES.includes(r) || STAFF_ASSETS.includes(r) || r.startsWith('js/') || r.startsWith('fonts/')) return { dir: SITE_DIR, rel: r };
     return null;
   }
   return { dir: ADMIN_DIR, rel };
 }
 
-async function serveStatic(kind, req, res, urlPath) {
+// URL → diskdagi fayl ({ file, st } | { redirect } | null): brend fayllari, papka → index.html, /menyu → menyu.html
+async function locate(kind, urlPath) {
   const hit = resolveStatic(kind, urlPath);
-  if (hit?.redirect) return res.writeHead(hit.status, { Location: hit.redirect, 'Cache-Control': 'no-cache' }).end();
-  if (!hit) return notFound(res);
+  if (!hit || hit.redirect) return hit;
   let file = path.normalize(path.join(hit.dir, hit.rel));
-  if (!file.startsWith(hit.dir) || path.basename(file).startsWith('_')) return notFound(res);
+  if (!file.startsWith(hit.dir) || path.basename(file).startsWith('_')) return null;
   // brend fayllari (logo, favicon, ranglar) — asosiy fayllar ustidan
   if (BRAND_DIR) {
     const own = path.normalize(path.join(BRAND_DIR, hit.rel));
@@ -161,30 +172,97 @@ async function serveStatic(kind, req, res, urlPath) {
   }
   let st = await fs.promises.stat(file).catch(() => null);
   if (st?.isDirectory()) {
-    if (!urlPath.endsWith('/')) return res.writeHead(301, { Location: `${urlPath}/`, 'Cache-Control': 'no-cache' }).end();
+    if (!urlPath.endsWith('/')) return { redirect: `${urlPath}/`, status: 301 };
     file = path.join(file, 'index.html');
     st = await fs.promises.stat(file).catch(() => null);
   } else if (!st && !path.extname(file)) {
     file = `${file}.html`; // Netlify "pretty URL": /menyu → menyu.html
     st = await fs.promises.stat(file).catch(() => null);
   }
-  if (!st?.isFile()) return notFound(res);
+  return st?.isFile() ? { file, st } : null;
+}
+// Sahifa ichidagi JS/CSS manzili → fayl (versiya qo'yish uchun; sinxron, brend papkasisiz)
+function assetFile(kind, urlPath) {
+  const hit = resolveStatic(kind, urlPath);
+  if (!hit || hit.redirect) return null;
+  const file = path.normalize(path.join(hit.dir, hit.rel));
+  if (!file.startsWith(hit.dir) || path.basename(file).startsWith('_')) return null;
+  if (BRAND_DIR && fs.existsSync(path.normalize(path.join(BRAND_DIR, hit.rel)))) return null;
+  return fs.existsSync(file) ? file : null;
+}
+
+// Google: "Oqtosh Web" deb qidirilganda cabinet.<domen> chiqishi uchun — faqat cabinet ishlayotgan bo'lsa
+// (bosh sahifa indekslanadi, qolgan hamma narsa — xodim sahifalari, API — yopiq)
+const WEB_NAME = `${BRAND_NAME || 'Oqtosh'} Web`;
+const cabinetLive = () => (cabinet.ok ? CABINET_URL : '');
+const onCabinet = (info) => Boolean(cabinet.ok && info?.host === new URL(CABINET_URL).host);
+const HOME = new Set(['/', '/index.html']);
+function seoHtml(kind, text, info) {
+  const cab = cabinetLive();
+  if (kind === 'site') {
+    return cab ? text.replace('<!--oq:cabinet-->', `<a href="${cab}/">${escHtml(WEB_NAME)}</a>`) : text;
+  }
+  if (!onCabinet(info)) return text;
+  const ld = JSON.stringify({ '@context': 'https://schema.org', '@type': 'WebSite', name: WEB_NAME, alternateName: [`${BRAND_NAME || 'Oqtosh'} cabinet`, `${BRAND_NAME || 'Oqtosh Restoran'} boshqaruv kabineti`], url: `${cab}/` }).replace(/</g, '\\u003c');
+  return text.replace(/<meta name="robots" content="[^"]*">/, '<meta name="robots" content="index, nofollow">')
+    .replace('<!--oq:seo-->', `<link rel="canonical" href="${cab}/">\n  <script type="application/ld+json">${ld}</script>`);
+}
+function seoFile(kind, info, urlPath) {
+  if (urlPath === '/robots.txt') {
+    if (kind === 'site') return `User-agent: *\nAllow: /\nDisallow: /api/\nDisallow: /live/\nSitemap: ${PUBLIC_URL}/sitemap.xml\n`;
+    if (!onCabinet(info)) return 'User-agent: *\nDisallow: /\n';
+    return `User-agent: *\nDisallow: /xodim/\nDisallow: /owner/\nDisallow: /api/\nDisallow: /admin-api/\nDisallow: /live/\nDisallow: /ilova/\nAllow: /\nSitemap: ${CABINET_URL}/sitemap.xml\n`;
+  }
+  const urls = kind === 'site' ? ['/', '/menyu', '/buyurtma'].map((u) => PUBLIC_URL + u) : onCabinet(info) ? [`${CABINET_URL}/`] : [];
+  return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${u}</loc></url>`).join('\n')}\n</urlset>\n`;
+}
+
+const REWRITE = new Set(['.html', '.js', '.mjs']);
+async function serveStatic(kind, req, res, urlPath, info) {
+  if (urlPath === '/robots.txt' || urlPath === '/sitemap.xml') {
+    const txt = seoFile(kind, info, urlPath);
+    return res.writeHead(200, { 'Content-Type': urlPath.endsWith('.xml') ? 'application/xml; charset=utf-8' : 'text/plain; charset=utf-8', 'Cache-Control': 'public, max-age=3600' }).end(req.method === 'HEAD' ? undefined : txt);
+  }
+  const loc = await locate(kind, urlPath);
+  if (loc?.redirect) return res.writeHead(loc.status, { Location: loc.redirect, 'Cache-Control': 'no-cache' }).end();
+  if (!loc) return notFound(res);
+  const { file, st } = loc;
   const ext = path.extname(file).toLowerCase();
+  const type = TYPES[ext] || 'application/octet-stream';
   const branded = BRAND_NAME && ['.html', '.webmanifest'].includes(ext);
-  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}${branded ? `-b${Buffer.from(BRAND_NAME).toString('hex').slice(0, 12)}` : ''}"`;
+  const seo = ext === '.html' && HOME.has(urlPath);
+  const v = new URL(req.url, 'http://x').searchParams.get('v');
   const headers = {
     ...headersFor(RULES[kind], urlPath),
-    'Content-Type': TYPES[ext] || 'application/octet-stream',
-    'Cache-Control': ['.html', '.js', '.css', '.json', '.webmanifest', '.mjs'].includes(ext) ? 'public, max-age=0, must-revalidate' : 'public, max-age=86400',
-    ETag: etag,
+    ...(seo && kind === 'admin' && onCabinet(info) ? { 'X-Robots-Tag': 'index, nofollow' } : {}),
+    'Content-Type': type,
+    'Cache-Control': ['.html', '.js', '.css', '.json', '.webmanifest', '.mjs'].includes(ext) ? 'public, max-age=0, must-revalidate'
+      : urlPath.includes('/fonts/') ? 'public, max-age=31536000, immutable' : 'public, max-age=86400',
   };
-  if (req.headers['if-none-match'] === etag) return res.writeHead(304, headers).end();
-  if (branded) {
-    const body = Buffer.from(brandText(await fs.promises.readFile(file, 'utf8'), ext, urlPath));
-    headers['Content-Length'] = body.length;
+  // matn fayllari: versiyalar qo'yiladi, siqiladi (natija xotirada)
+  if (compressible(type) && (REWRITE.has(ext) || branded || st.size <= 8 * 1024 * 1024)) {
+    const transform = branded || seo ? (t) => {
+      const out = branded ? brandText(t, ext, urlPath) : t;
+      return seo ? seoHtml(kind, out, info) : out;
+    } : null;
+    const tag = seo ? `${cabinetLive()}|${onCabinet(info)}` : '';
+    const body = bodyFor(file, { urlPath, transform, tag, resolve: (u) => assetFile(kind, u) });
+    if (!body) return notFound(res);
+    const long = cacheFor(file, v);
+    if (long) headers['Cache-Control'] = long;
+    headers.ETag = body.etag;
+    headers.Vary = 'Accept-Encoding';
+    if (req.headers['if-none-match'] === body.etag) return res.writeHead(304, headers).end();
+    const enc = body.buf.length >= 1024 ? pickEncoding(req) : '';
+    const data = enc ? await compressStatic(body.etag + file, body.buf, enc) : body.buf;
+    if (enc) headers['Content-Encoding'] = enc;
+    headers['Content-Length'] = data.length;
     res.writeHead(200, headers);
-    return res.end(req.method === 'HEAD' ? undefined : body);
+    return res.end(req.method === 'HEAD' ? undefined : data);
   }
+  const etag = `W/"${st.size.toString(16)}-${Math.floor(st.mtimeMs).toString(16)}"`;
+  headers.ETag = etag;
+  if (req.headers['if-none-match'] === etag) return res.writeHead(304, headers).end();
   headers['Content-Length'] = st.size;
   res.writeHead(200, headers);
   if (req.method === 'HEAD') return res.end();
@@ -243,9 +321,50 @@ async function sendResponse(req, res, response) {
   });
   const cookies = response.headers.getSetCookie?.() || [];
   if (cookies.length) headers['set-cookie'] = cookies;
+  // JSON/matn javoblari siqiladi (sekin internetda 3–5 baravar tez); oqim (SSE) va fayllar — o'zgarishsiz
+  const type = response.headers.get('content-type') || '';
+  const enc = req.method !== 'HEAD' && response.body && compressible(type) && !response.headers.get('content-encoding') ? pickEncoding(req) : '';
+  if (enc) {
+    const buf = Buffer.from(await response.arrayBuffer());
+    delete headers['content-length'];
+    headers.vary = headers.vary ? `${headers.vary}, Accept-Encoding` : 'Accept-Encoding';
+    const z = buf.length >= 1024 ? await compressNow(buf, enc) : null;
+    if (z) headers['content-encoding'] = enc;
+    headers['content-length'] = (z || buf).length;
+    res.writeHead(response.status, headers);
+    return res.end(z || buf);
+  }
   res.writeHead(response.status, headers);
   if (req.method === 'HEAD' || !response.body) return res.end();
   Readable.fromWeb(response.body).on('error', () => res.destroy()).pipe(res);
+}
+
+const isNavigation = (req) => {
+  const dest = String(req.headers['sec-fetch-dest'] || '');
+  return dest ? dest === 'document' : /text\/html/.test(String(req.headers.accept || ''));
+};
+
+// cabinet.<domen> shu serverga yetib kelyaptimi (DNS + HTTPS sertifikati) — o'zimizga so'rov yuborib tekshiramiz
+const cabinet = { ok: false, fails: 0, checkedAt: 0 };
+async function cabinetTick() {
+  if (!VPS || !CABINET_URL) return;
+  let good = false;
+  try {
+    const r = await fetch(`${CABINET_URL}/api/pc/ping`, { redirect: 'error', signal: AbortSignal.timeout(8000) });
+    good = r.ok && (await r.json()).inst === INSTANCE;
+  } catch {}
+  cabinet.checkedAt = Date.now();
+  if (good) {
+    cabinet.fails = 0;
+    if (cabinet.ok) return;
+    cabinet.ok = true;
+    E.STAFF_SITE_URL = CABINET_URL; // Telegram'dagi "Buyurtmani ochish" havolalari ham cabinet'ga
+    log(`[cabinet] ${CABINET_URL} ishlayapti — ${OLD_ADMIN_HOST} brauzerda shu manzilga o‘tkaziladi`);
+  } else if (cabinet.ok && ++cabinet.fails >= 3) {
+    cabinet.ok = false;
+    E.STAFF_SITE_URL = STAFF_URL;
+    warn(`[cabinet] ${CABINET_URL} javob bermayapti — vaqtincha ${OLD_ADMIN_HOST} ishlatiladi`);
+  }
 }
 
 function makeServer(kind, port) {
@@ -265,7 +384,12 @@ function makeServer(kind, port) {
         return res.writeHead(301, { Location: `https://${info.host.replace(/^www\./, '')}${req.url}` }).end();
       }
       if (urlPath === '/api/pc/ping') {
-        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ ok: true, pc: true, ready, kind, version: VERSION }));
+        return res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }).end(JSON.stringify({ ok: true, pc: true, ready, kind, version: VERSION, inst: INSTANCE }));
+      }
+      // eski admin.<domen> brauzerda ochilsa — cabinet.<domen> ga (faqat sahifa ochilishi; API, ilova yuklash, dastur va ilovalar — o'zgarishsiz)
+      if (kind === 'admin' && cabinet.ok && info.host === OLD_ADMIN_HOST && ['GET', 'HEAD'].includes(req.method) && isNavigation(req)
+        && !/^\/(api|admin-api|ilova|live|\.well-known)\//.test(urlPath) && appOf(String(req.headers['user-agent'] || '')) === 'browser') {
+        return res.writeHead(302, { Location: `${CABINET_URL}${req.url}`, 'Cache-Control': 'no-store' }).end();
       }
       if (urlPath.startsWith('/live/')) return handleLive(req, res, urlPath);
       if (urlPath.startsWith('/ilova/') && ['GET', 'HEAD'].includes(req.method)) return await serveApp(req, res, urlPath.slice(7));
@@ -282,7 +406,7 @@ function makeServer(kind, port) {
         return await sendResponse(req, res, response);
       }
       if (!['GET', 'HEAD'].includes(req.method)) return res.writeHead(405).end();
-      return await serveStatic(kind, req, res, urlPath);
+      return await serveStatic(kind, req, res, urlPath, info);
     } catch (e) {
       counters.errors++;
       warn(`[${kind}] ${req.method} ${urlPath}:`, e?.stack || e);
@@ -398,7 +522,7 @@ async function ensureAuthDomain() {
     const url = `https://identitytoolkit.googleapis.com/admin/v2/projects/${pid}/config`;
     const cur = await (await fetch(url, { headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000) })).json();
     const list = cur.authorizedDomains || [];
-    const want = [new URL(STAFF_URL).hostname, new URL(PUBLIC_URL).hostname, 'localhost'].filter((h) => !list.includes(h));
+    const want = [new URL(STAFF_URL).hostname, ...(CABINET_URL ? [new URL(CABINET_URL).hostname] : []), new URL(PUBLIC_URL).hostname, 'localhost'].filter((h) => !list.includes(h));
     if (!want.length || !Array.isArray(cur.authorizedDomains)) return;
     const r = await fetch(`${url}?updateMask=authorizedDomains`, {
       method: 'PATCH',
@@ -416,7 +540,7 @@ async function status() {
   const m = await readMeta().catch(() => ({}));
   return {
     type: 'status', ready, version: VERSION, pid: process.pid, uptimeS: Math.round(process.uptime()), memMb: Math.round(process.memoryUsage().rss / 1048576),
-    ports: { site: SITE_PORT, admin: ADMIN_PORT }, urls: { site: PUBLIC_URL, admin: STAFF_URL }, publicIp,
+    ports: { site: SITE_PORT, admin: ADMIN_PORT }, urls: { site: PUBLIC_URL, admin: cabinet.ok ? CABINET_URL : STAFF_URL }, publicIp,
     db: db.summary(), live: liveStats(), requests: counters.requests, errors: counters.errors,
     migration: await migrationState(db).catch(() => null), backups: { ...m, dir: BACKUP_DIR, count: listBackups(BACKUP_DIR).length }, firebase: firebaseConfigured(),
   };
@@ -496,6 +620,8 @@ process.send?.({ type: 'started', ports: { site: SITE_PORT, admin: ADMIN_PORT } 
 const every = (ms, fn) => setInterval(() => fn().catch?.(() => {}), ms).unref();
 ipTick();
 ensureAuthDomain();
+setTimeout(() => cabinetTick(), Number(E.OQ_CABINET_FIRST_MS) || 20_000).unref();
+every(5 * 60_000, cabinetTick);
 if (!ready || (await migrationState(db)).phase === 'history') runMigration();
 every(10 * 60_000, async () => {
   const st = await migrationState(db);

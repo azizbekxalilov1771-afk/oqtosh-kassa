@@ -13,8 +13,19 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+// Jurnalni nusxalarga yig'ish (compact) butun kolleksiyani qayta yozadi — katta bazada bir necha soniya server
+// javob bermay turadi. Shuning uchun odatda kechasi (restoran yopiq, OQ_COMPACT_HOURS, sukut 3–6) qilinadi;
+// kunduzi — faqat jurnal juda kattalashsa (JOURNAL_HARD). Ishga tushganda — har doim (server hali ishlamayapti).
 const JOURNAL_LIMIT = 16 * 1024 * 1024;
+const JOURNAL_HARD = 256 * 1024 * 1024;
 const SYNC_MS = 200;
+const QUIET_CHECK_MS = 10 * 60_000;
+function quietHours() {
+  const m = /^(\d{1,2})-(\d{1,2})$/.exec(String(process.env.OQ_COMPACT_HOURS || '3-6').trim());
+  const [from, to] = m ? [Number(m[1]), Number(m[2])] : [3, 6];
+  const h = new Date().getHours(); // server vaqti (VPS: TZ=Asia/Tashkent)
+  return from <= to ? h >= from && h < to : h >= from || h < to;
+}
 
 /* ───────── qiymatlar ───────── */
 const isPlain = (v) => v !== null && typeof v === 'object' && !Array.isArray(v) && !(v instanceof Date) && !Buffer.isBuffer(v) && !(v instanceof Uint8Array);
@@ -96,6 +107,94 @@ function cmp(a, b) {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 const same = (a, b) => rank(a) === rank(b) && cmp(a, b) === 0;
+
+/* ───────── indekslar (so'rov butun kolleksiyani ko'rib chiqmasin) ─────────
+   Birinchi so'rovda shu maydon uchun quriladi va har yozuvda yangilanadi (faqat xotirada).
+   Natija indekssiz bilan aynan bir xil — indeks faqat qaysi hujjatlarni tekshirishni toraytiradi. */
+// Tenglik (==, in) uchun kalit: oddiy qiymatlar; massiv/obyekt — "murakkab" (har doim tekshiriladi)
+const eqKey = (v) => (v === null ? 'z' : typeof v === 'string' ? `s${v}` : typeof v === 'number' ? `n${v}` : typeof v === 'boolean' ? `b${v}` : v instanceof Date ? `d${v.getTime()}` : undefined);
+class EqIndex {
+  constructor(field) {
+    this.field = field;
+    this.map = new Map(); // kalit → Set(id)
+    this.complex = new Set(); // maydoni massiv/obyekt bo'lgan hujjatlar
+  }
+  add(id, doc) {
+    const v = getField(doc, this.field);
+    if (v === undefined) return;
+    const k = eqKey(v);
+    if (k === undefined) return void this.complex.add(id);
+    let set = this.map.get(k);
+    if (!set) this.map.set(k, (set = new Set()));
+    set.add(id);
+  }
+  remove(id, doc) {
+    const v = getField(doc, this.field);
+    if (v === undefined) return;
+    const k = eqKey(v);
+    if (k === undefined) return void this.complex.delete(id);
+    const set = this.map.get(k);
+    if (!set) return;
+    set.delete(id);
+    if (!set.size) this.map.delete(k);
+  }
+  // values — qidirilayotgan qiymatlar; null — indeks yordam bera olmaydi
+  ids(values) {
+    const out = new Set(this.complex);
+    for (const v of values) {
+      const k = eqKey(v);
+      if (k === undefined) return null;
+      for (const id of this.map.get(k) || []) out.add(id);
+    }
+    return out;
+  }
+}
+// Tartib (orderBy) uchun: maydon qiymati bo'yicha saralangan ro'yxat [qiymat, id]
+const entryCmp = (av, aid, bv, bid) => cmp(av, bv) || (aid < bid ? -1 : aid > bid ? 1 : 0);
+class OrderIndex {
+  constructor(field) {
+    this.field = field;
+    this.list = []; // { v, id } — (qiymat, id) o'sish tartibida
+  }
+  build(entries) {
+    this.list = entries.filter((e) => e.v !== undefined).sort((a, b) => entryCmp(a.v, a.id, b.v, b.id));
+  }
+  // (v, id) dan katta yoki teng birinchi joy
+  pos(v, id) {
+    let lo = 0;
+    let hi = this.list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const e = this.list[mid];
+      if (entryCmp(e.v, e.id, v, id) < 0) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+  add(id, doc) {
+    const v = getField(doc, this.field);
+    if (v === undefined) return;
+    this.list.splice(this.pos(v, id), 0, { v, id });
+  }
+  remove(id, doc) {
+    const v = getField(doc, this.field);
+    if (v === undefined) return;
+    const i = this.pos(v, id);
+    if (this.list[i]?.id === id) this.list.splice(i, 1);
+  }
+  // qiymati bound dan katta yoki teng (strict — katta) birinchi joy
+  lower(bound, strict) {
+    let lo = 0;
+    let hi = this.list.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      const c = cmp(this.list[mid].v, bound);
+      if (c < 0 || (strict && c === 0)) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
+  }
+}
 
 function matches(doc, [field, op, value]) {
   const v = getField(doc, field);
@@ -236,8 +335,24 @@ class Query {
     const ineq = filters.find(([, op]) => ['<', '<=', '>', '>=', '!=', 'not-in'].includes(op));
     if (!order.length && ineq) order = [[ineq[0], 1]];
     const val = (id, d, f) => (f === '__name__' ? id : getField(d, f));
+    const m = this._db._map(this._col);
+    const ok = (id, d) => filters.every((f) => matches(f[0] === '__name__' ? { __name__: id } : d, f));
+    // 1) tenglik sharti bo'lsa — indeksdan faqat mos hujjatlar (eng kichik to'plam)
+    let cand = null;
+    for (const [f, op, v] of filters) {
+      if (f === '__name__' || (op !== '==' && op !== 'in')) continue;
+      const ids = this._db._eqIndex(this._col, f).ids(op === 'in' ? v || [] : [v]);
+      if (ids && (!cand || ids.size < cand.size)) cand = ids;
+    }
+    // 2) tenglik yo'q, bitta maydon bo'yicha tartib — saralangan indeks bo'ylab (hammasini saralamasdan)
+    if (!cand && order.length === 1 && order[0][0] !== '__name__' && !after?.length) return this._walk(order[0], filters, ok, off, lim);
     let rows = [];
-    for (const [id, d] of this._db._map(this._col)) if (filters.every((f) => matches(f[0] === '__name__' ? { __name__: id } : d, f))) rows.push([id, d]);
+    if (cand) {
+      for (const id of cand) {
+        const d = m.get(id);
+        if (d !== undefined && ok(id, d)) rows.push([id, d]);
+      }
+    } else for (const [id, d] of m) if (ok(id, d)) rows.push([id, d]);
     if (order.length) {
       rows = rows.filter(([id, d]) => order.every(([f]) => val(id, d, f) !== undefined));
       const last = order.at(-1)[1];
@@ -260,6 +375,38 @@ class Query {
       });
     }
     return rows.slice(off, off + lim);
+  }
+  // Saralangan indeks bo'ylab yurish: shu maydon bo'yicha oraliq sharti bo'lsa — boshlanish joyi va to'xtash
+  _walk([field, dir], filters, ok, off, lim) {
+    const ix = this._db._orderIndex(this._col, field);
+    const m = this._db._map(this._col);
+    const list = ix.list;
+    const range = filters.filter(([f, op]) => f === field && ['<', '<=', '>', '>='].includes(op));
+    const need = off + lim;
+    const out = [];
+    let i;
+    let end;
+    let step;
+    if (dir > 0) {
+      i = 0;
+      for (const [, op, v] of range) if (op === '>' || op === '>=') i = Math.max(i, ix.lower(v, op === '>'));
+      end = list.length;
+      step = 1;
+    } else {
+      i = list.length - 1;
+      for (const [, op, v] of range) if (op === '<' || op === '<=') i = Math.min(i, ix.lower(v, op === '<=') - 1);
+      end = -1;
+      step = -1;
+    }
+    for (; i !== end && out.length < need; i += step) {
+      const { v, id } = list[i];
+      // oraliqdan chiqdik — keyingilari ham mos kelmaydi
+      if (range.some(([, op, b]) => (dir > 0 ? (op === '<' || op === '<=') && (rank(v) > rank(b) || (rank(v) === rank(b) && (op === '<' ? cmp(v, b) >= 0 : cmp(v, b) > 0)))
+        : (op === '>' || op === '>=') && (rank(v) < rank(b) || (rank(v) === rank(b) && (op === '>' ? cmp(v, b) <= 0 : cmp(v, b) < 0)))))) break;
+      const d = m.get(id);
+      if (d !== undefined && ok(id, d)) out.push([id, d]);
+    }
+    return out.slice(off, off + lim);
   }
   _snapNow() {
     return new QuerySnap(this._rows().map(([id, d]) => new DocSnap(new DocRef(this._db, this._col, id), d)));
@@ -330,6 +477,8 @@ export class LocalDb {
   constructor(dir = '') {
     this.store = new Map();
     this.ver = new Map();
+    this.eqIdx = new Map(); // kolleksiya → Map(maydon → EqIndex)
+    this.ordIdx = new Map(); // kolleksiya → Map(maydon → OrderIndex)
     this.dir = dir;
     this.fd = null;
     this.bytes = 0;
@@ -351,6 +500,30 @@ export class LocalDb {
       this.store.set(col, m);
     }
     return m;
+  }
+
+  _eqIndex(col, field) {
+    let byField = this.eqIdx.get(col);
+    if (!byField) this.eqIdx.set(col, (byField = new Map()));
+    let ix = byField.get(field);
+    if (!ix) {
+      ix = new EqIndex(field);
+      for (const [id, d] of this._map(col)) ix.add(id, d);
+      byField.set(field, ix);
+    }
+    return ix;
+  }
+
+  _orderIndex(col, field) {
+    let byField = this.ordIdx.get(col);
+    if (!byField) this.ordIdx.set(col, (byField = new Map()));
+    let ix = byField.get(field);
+    if (!ix) {
+      ix = new OrderIndex(field);
+      ix.build([...this._map(col)].map(([id, d]) => ({ v: getField(d, field), id })));
+      byField.set(field, ix);
+    }
+    return ix;
   }
 
   collection(name) {
@@ -442,6 +615,17 @@ export class LocalDb {
 
   _put(col, id, data, { log = true } = {}) {
     const m = this._map(col);
+    const prev = m.get(id);
+    // indekslar: eski qiymat olib tashlanadi, yangisi qo'shiladi
+    for (const ix of [...(this.eqIdx.get(col)?.values() || []), ...(this.ordIdx.get(col)?.values() || [])]) {
+      if (prev !== undefined && data !== undefined) {
+        const a = getField(prev, ix.field);
+        const b = getField(data, ix.field);
+        if (a === b || (a !== undefined && b !== undefined && same(a, b) && eqKey(a) !== undefined)) continue; // maydon o'zgarmadi
+      }
+      if (prev !== undefined) ix.remove(id, prev);
+      if (data !== undefined) ix.add(id, data);
+    }
     if (data === undefined) m.delete(id);
     else m.set(id, data);
     const p = `${col}/${id}`;
@@ -496,6 +680,11 @@ export class LocalDb {
     this.fd = fs.openSync(jfile, 'r+');
     this.bytes = fs.fstatSync(this.fd).size;
     if (this.dirty.size || this.bytes) this.compact();
+    // kechasi: jurnalda yozuv to'plangan bo'lsa — yig'ib qo'yamiz (kunduzi jurnal kichik bo'lib tursin)
+    this.quietTimer = setInterval(() => {
+      if (this.fd !== null && this.bytes > 1024 * 1024 && !this.compactSoon && quietHours()) this.compact();
+    }, QUIET_CHECK_MS);
+    this.quietTimer.unref?.();
   }
 
   _log(col, id, data) {
@@ -513,7 +702,7 @@ export class LocalDb {
       }, SYNC_MS);
       this.syncTimer.unref?.();
     }
-    if (this.bytes > JOURNAL_LIMIT && !this.compactSoon) {
+    if (!this.compactSoon && (this.bytes > JOURNAL_HARD || (this.bytes > JOURNAL_LIMIT && quietHours()))) {
       this.compactSoon = setImmediate(() => {
         this.compactSoon = null;
         this.compact();
@@ -544,6 +733,7 @@ export class LocalDb {
 
   close() {
     if (this.fd === null) return;
+    clearInterval(this.quietTimer);
     clearTimeout(this.syncTimer);
     this.syncTimer = null;
     if (this.compactSoon) clearImmediate(this.compactSoon);

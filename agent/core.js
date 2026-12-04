@@ -282,24 +282,44 @@ class Agent extends EventEmitter {
         this.log(`XATO: ${j.title} → ${where}: ${e.message}`, 'error');
         if (j.printer.type !== 'win') this.needScan = true;
         this.retrySoon = true;
-        await this.api('POST', `/api/print-agent/jobs/${encodeURIComponent(j.id)}`, { status: 'retry', error: e.message }).catch(() => {});
-        return;
+        return { report: this.api('POST', `/api/print-agent/jobs/${encodeURIComponent(j.id)}`, { status: 'retry', error: e.message }).catch(() => {}) };
       }
       this.done.set(j.id, Date.now());
       this.setState({ printed: this.state.printed + 1, lastJobAt: Date.now() });
       this.log(`Chiqdi: ${j.title} → ${where}`, 'ok');
     }
-    await this.api('POST', `/api/print-agent/jobs/${encodeURIComponent(j.id)}`, { status: 'done' }).catch((e) => this.log(`Saytga yozilmadi (keyin qayta): ${e.message}`, 'warn'));
+    // saytga "chiqdi" xabari keyingi chekni kutdirmaydi (sekin internetda har chekka bir aylanish ketmasin)
+    return { report: this.api('POST', `/api/print-agent/jobs/${encodeURIComponent(j.id)}`, { status: 'done' }).catch((e) => this.log(`Saytga yozilmadi (keyin qayta): ${e.message}`, 'warn')) };
   }
 
+  // Cheklar: har printer o'z navbati bilan, turli printerlar — bir vaqtda (oshxona, shashlik, kassa birdaniga chiqadi).
+  // Printer qidiruvi chekni kutdirmaydi — cheklardan keyin, fonda.
   async tick() {
-    if (this.needScan || Date.now() - this.state.lastScanAt > 30 * 60_000) await this.hello(true);
     const r = await this.api('GET', '/api/print-agent/jobs');
     this.apply(r);
     this.retrySoon = false;
-    for (const j of r.jobs || []) await this.printJob(j);
+    const groups = new Map();
+    for (const j of r.jobs || []) {
+      const k = j.printer?.type === 'win' ? `w:${j.printer.name}` : `n:${j.printer?.ip}:${j.printer?.port || 9100}`;
+      if (!groups.has(k)) groups.set(k, []);
+      groups.get(k).push(j);
+    }
+    const reports = [];
+    await Promise.all([...groups.values()].map(async (list) => {
+      for (const j of list) reports.push((await this.printJob(j))?.report);
+    }));
+    await Promise.allSettled(reports);
     if (this.done.size > 400) for (const [k, t] of this.done) if (Date.now() - t > 12 * 3_600_000) this.done.delete(k);
-    if (this.needScan) await this.hello(true);
+    if (this.needScan || Date.now() - this.state.lastScanAt > 30 * 60_000) this.scanLater();
+  }
+
+  scanLater() {
+    if (this.scanTask) return;
+    this.scanTask = this.hello(true)
+      .catch((e) => this.log(`Printerlarni qidirib bo‘lmadi: ${e.message}`, 'warn'))
+      .finally(() => {
+        this.scanTask = null;
+      });
   }
 
   // Qo'ng'iroq: SSE oqimi; "put"/"patch" kelsa — kutishni uzib, darhol cheklarni olamiz

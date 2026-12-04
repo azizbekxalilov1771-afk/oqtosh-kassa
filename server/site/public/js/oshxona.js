@@ -20,7 +20,7 @@ const pref = {
 };
 let station = pref.get('kds_station', 'all');
 let showDone = false;
-const qty = (i) => (i.unit === 'kg' ? `${String(Math.round(i.qty * 1000) / 1000).replace('.', ',')} kg` : `${i.qty}×`);
+const qty = (i) => `${String(Math.round(i.qty * 1000) / 1000).replace('.', ',')}${i.unit === 'kg' && !i.noUnit ? ' kg' : '×'}`;
 const mmss = (ms) => {
   const s = Math.max(0, Math.floor(ms / 1000));
   return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
@@ -105,7 +105,8 @@ function ticketCard(t) {
       el('span', { className: 'kds-q', textContent: qty(i) }),
       el('span', { className: 'kds-n' }, i.name,
         i.mods.length ? el('small', { textContent: i.mods.join(', ') }) : '',
-        i.comment ? el('em', { textContent: `✎ ${i.comment}` }) : ''));
+        i.comment ? el('em', { textContent: `✎ ${i.comment}` }) : '',
+        i.taken ? el('b', { className: 'kds-taken', textContent: '✓ OLINDI — tayyorlamang' }) : ''));
     const toggle = async () => {
       if (!can('kitchen.ready')) return;
       i.ready = !i.ready;

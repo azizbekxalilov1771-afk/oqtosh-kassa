@@ -6,7 +6,10 @@ export const STATUS_CLASS = { yangi: 'is-wait', qabul: 'is-ok', rad: 'is-bad', b
 export const ROUND_LABEL = { yangi: 'Tasdiqlanmagan', qabul: 'Qabul qilingan', rad: 'Rad etilgan', bekor: 'Bekor' };
 export const fmtTime = (iso) => (iso ? new Date(iso).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '');
 export const fmtKg = (q) => `${String(Math.round(q * 1000) / 1000).replace('.', ',')} kg`;
-export const qtyText = (i) => (i.unit === 'kg' ? `${fmtKg(i.qty)}${i.byAmount ? ` (${formatPrice(i.byAmount)}lik)` : ''}` : `${i.qty} ×`);
+// "hamma mahsulot" rejimida birligi yashirin (noUnit): dona kabi "0,35 ×", "2 ×"
+export const qn = (q) => String(Math.round(Number(q) * 1000) / 1000).replace('.', ',');
+export const showKg = (i) => i?.unit === 'kg' && !i.noUnit;
+export const qtyText = (i) => (showKg(i) ? `${fmtKg(i.qty)}${i.byAmount ? ` (${formatPrice(i.byAmount)}lik)` : ''}` : `${qn(i.qty)} ×${i.byAmount ? ` (${formatPrice(i.byAmount)}lik)` : ''}`);
 export const pctText = (p) => `${String(p).replace('.', ',')}%`;
 
 // tab: { rounds, subtotal, pending, servicePct, service, total }
@@ -20,15 +23,15 @@ export function billCard(tab, { onRound, compact = false } = {}) {
         o.takeaway && tab.kind !== 'saboy' ? el('span', { className: 'status-chip is-saboy', textContent: '🥡 saboy' }) : '',
         el('span', { className: 'bill-round-sum', textContent: formatPrice(o.total) })),
       el('ul', { className: 'bill-items' }, o.items.map((i) => el('li', {},
-        el('span', {}, `${qtyText(i)} ${i.name}${i.mods?.length ? ` (${modsLine(i.mods)})` : ''}`, i.note ? el('small', { className: 'line-note no-print', textContent: ` 💬 ${i.note}` }) : ''),
+        el('span', {}, `${qtyText(i)} ${i.name}${i.mods?.length ? ` (${modsLine(i.mods)})` : ''}`, i.note ? el('small', { className: 'line-note no-print', textContent: ` 💬 ${i.note}` }) : '', i.taken ? el('small', { className: 'line-taken no-print', textContent: '✓ olindi' }) : ''),
         el('span', { textContent: formatPrice(i.sum) }))),
       // olib tashlangan taomlar — chizilgan holda (jamiga kirmaydi)
       ...(o.voided || []).map((v) => el('li', { className: 'is-void' },
-        el('span', { textContent: `${v.unit === 'kg' ? `${String(v.qty).replace('.', ',')} kg` : `${v.qty} ×`} ${v.name}${v.reason ? ` — ${v.reason}` : ''}` }),
+        el('span', { textContent: `${showKg(v) ? fmtKg(v.qty) : `${qn(v.qty)} ×`} ${v.name}${v.reason ? ` — ${v.reason}` : ''}` }),
         el('span', { textContent: formatPrice(v.sum) }))),
       // bo'lingan hisob: boshqa chekka o'tgan taomlar
       ...(o.moved || []).map((m) => el('li', { className: 'is-moved' },
-        el('span', { textContent: `${m.unit === 'kg' ? `${String(m.qty).replace('.', ',')} kg` : `${m.qty} ×`} ${m.name} → ${m.splitNo ? `${m.splitNo}-chek` : 'boshqa chek'}` }),
+        el('span', { textContent: `${showKg(m) ? fmtKg(m.qty) : `${qn(m.qty)} ×`} ${m.name} → ${m.splitNo ? `${m.splitNo}-chek` : 'boshqa chek'}` }),
         el('span', { textContent: formatPrice(m.sum) }))))))),
     el('dl', { className: 'bill-sum' },
       el('div', {}, el('dt', { textContent: 'Taomlar' }), el('dd', { textContent: formatPrice(tab.subtotal) })),

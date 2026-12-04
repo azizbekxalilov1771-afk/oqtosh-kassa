@@ -1,5 +1,6 @@
 import { setupProblem, watchUser, login, loginWithGoogle, isCancelled, redirectError, logout, resetPassword, sendVerify, refreshUser, api, authMessage, currentEmail, pinDevice, hasPinSession, pinLogin, setupPinHere, forgetPinHere } from './auth.js';
 import { $, $$, el, btn, busy, toast } from './ui.js';
+const WEB_TITLE = document.title.split('—')[0].trim() || 'Admin panel';
 
 const PAGES = {
   '': { title: 'Bosh panel — savdo', load: () => import('./pages/dashboard.js') },
@@ -168,7 +169,7 @@ function showPin() {
   screens.pin.replaceChildren(
     el('aside', { className: 'pin-brand' },
       el('img', { className: 'pin-logo', src: '/logo.jpg', alt: '', width: 220, height: 220 }),
-      el('h1', { textContent: 'Admin panel' }),
+      el('h1', { textContent: WEB_TITLE }),
       el('p', { className: 'pin-who', textContent: d.email || '' }),
       clock),
     el('section', { className: 'pin-panel', ariaLabel: 'PIN bilan kirish' },
@@ -357,7 +358,7 @@ async function route() {
     if (a.dataset.page === k) a.setAttribute('aria-current', 'page');
     else a.removeAttribute('aria-current');
   }
-  document.title = `${PAGES[k].title} — Admin panel`;
+  document.title = `${PAGES[k].title} — ${WEB_TITLE}`;
   const root = $('#page');
   root.dataset.page = k || 'bosh'; // keng sahifalar (menyu dizayni) uchun
   root.replaceChildren(el('p', { className: 'muted loading', textContent: 'Yuklanmoqda…' }));

@@ -68,9 +68,109 @@ export async function render(root) {
         btn('Printerni o‘chirish', setStation(''), 'btn-text btn-small danger')));
   }
 
+  /* ── Ruxsat: kassa/ofitsiant faqat admin ruxsat bergan qurilmada ishlaydi ── */
+  const accessBox = el('div', { className: 'stack-sm device-access' });
+  const pendingList = el('ul', { className: 'item-list device-list' });
+  const kassaName = (id) => (data.kassas || []).find((x) => x.id === id)?.name || '';
+  const kassaSelect = (value) => el('select', { ariaLabel: 'Kassa' },
+    el('option', { value: '', textContent: (data.kassas || []).length ? '— kassaga biriktirilmagan —' : '— kassa yo‘q —' }),
+    ...(data.kassas || []).map((x) => el('option', { value: x.id, textContent: `🧾 ${x.name}`, selected: x.id === value })));
+  const approve = (d) => {
+    const name = el('input', { type: 'text', maxLength: 60, value: d.custom ? d.name : '', placeholder: d.kind === 'computer' ? 'masalan: 1-etaj kassa kompyuteri' : 'masalan: Dilshod telefoni', ariaLabel: 'Qurilma nomi' });
+    const kassa = kassaSelect(d.kassaId);
+    const dlg = el('dialog', { className: 'modal' },
+      el('form', { method: 'dialog', className: 'stack' },
+        el('h3', { textContent: `Ruxsat berish · ${d.reqCode || ''}` }),
+        el('p', { className: 'muted', textContent: `${d.auto || d.name} · ${d.appLabel}. Qurilma ekranidagi raqam shu bilan bir xilligini tekshiring.` }),
+        el('label', { className: 'field' }, el('span', { textContent: 'Qurilma nomi' }), name),
+        (data.kassas || []).length ? el('label', { className: 'field' }, el('span', { textContent: 'Kassa (kassa kompyuteri bo‘lsa — cheklar shu kassa printeridan chiqadi)' }), kassa) : '',
+        el('div', { className: 'row wrap' },
+          btn('✓ Ruxsat berish', (e) => busy(e.currentTarget, '…', async () => {
+            try {
+              await api(`/devices/${encodeURIComponent(d.id)}/approve`, { method: 'POST', body: { name: name.value.trim(), kassaId: kassa.value, ...(d.access === 'pending' ? { code: d.reqCode } : {}) } });
+              dlg.close();
+              toast(`Ruxsat berildi: ${name.value.trim() || d.auto || d.name}. Qurilma ekrani o‘zi PIN kiritishga o‘tadi.`);
+              await reload();
+            } catch (err) {
+              toast(err.message, 'error');
+            }
+          })),
+          btn('Bekor', () => dlg.close(), 'btn-ghost'))));
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    dlg.showModal();
+    name.focus();
+  };
+  const revoke = (d) => (e) => {
+    if (!confirm(`${d.name} — ruxsat bekor qilinsinmi? Bu qurilmada xodimlar darhol chiqib ketadi va qayta kira olmaydi.`)) return;
+    busy(e.currentTarget, '…', async () => {
+      try {
+        await api(`/devices/${encodeURIComponent(d.id)}/revoke`, { method: 'POST', body: {} });
+        toast('Ruxsat bekor qilindi.');
+        await reload();
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    });
+  };
+  function paintAccess() {
+    const on = Boolean(data.lock?.enabled);
+    const approved = data.items.filter((d) => d.access === 'approved').length;
+    const pending = data.items.filter((d) => d.access === 'pending');
+    const toggle = el('input', { type: 'checkbox', className: 'switch', checked: on, ariaLabel: 'Faqat ruxsat berilgan qurilmalar' });
+    toggle.addEventListener('change', () => busy(toggle, '…', async () => {
+      if (toggle.checked && !confirm(`Yoqilsinmi?\n\nShundan keyin kassa, ofitsiant, oshxona, ombor va kuryer faqat ruxsat berilgan ${approved} ta qurilmada ishlaydi. Boshqa telefon va kompyuterlar (sayt orqali ham) kira olmaydi — ular ekranda raqam ko‘rsatadi, siz shu yerda ruxsat berasiz.`)) {
+        toggle.checked = false;
+        return;
+      }
+      try {
+        await api('/device-lock', { method: 'PUT', body: { enabled: toggle.checked } });
+        toast(toggle.checked ? 'Yoqildi: endi faqat ruxsat berilgan qurilmalar ishlaydi.' : 'O‘chirildi: hamma qurilmada PIN bilan kirish mumkin.');
+        await reload();
+      } catch (err) {
+        toggle.checked = !toggle.checked;
+        toast(err.message, 'error');
+      }
+    }));
+    accessBox.replaceChildren(
+      el('label', { className: 'toggle' }, toggle, el('span', {}, el('strong', { textContent: 'Faqat ruxsat berilgan qurilmalar' }),
+        el('span', { className: 'muted small', textContent: ` — ${on ? 'yoqilgan' : 'o‘chiq'} · ruxsatli: ${approved} ta` }))),
+      el('p', { className: on ? 'notice' : 'notice warn', textContent: on
+        ? 'Kassa, ofitsiant, oshxona, ombor va kuryer sahifalari faqat Oqtosh dasturi (kompyuter) va Android ilovalarda, faqat ruxsat berilgan qurilmada ishlaydi. Sayt orqali kirib bo‘lmaydi; begona qurilmada to‘g‘ri PIN ham ishlamaydi.'
+        : 'Hozir PIN’ni bilgan har kim istalgan qurilmadan kira oladi. Yoqish tartibi: 1) har bir kassa kompyuteri va xodim telefonida Oqtosh dasturi/ilovasini oching — qurilma shu yerda so‘rov bo‘lib chiqadi; 2) hammasiga “Ruxsat berish”ni bosing; 3) shu tugmani yoqing.' }));
+    pendingList.replaceChildren(...pending.map((d) => el('li', { className: 'item device-item is-pending' },
+      el('span', { className: 'device-kind', textContent: KIND[d.kind] || '💻', ariaHidden: 'true' }),
+      el('div', { className: 'item-main' },
+        el('h3', {}, el('span', { className: 'device-code', textContent: d.reqCode }), ` ${d.auto || d.name}`),
+        el('p', { className: 'muted', textContent: [d.appLabel, d.staffName && `${d.staffName}${ROLE[d.role] ? ` (${ROLE[d.role]})` : ''}`, d.pageLabel && `${d.pageLabel} sahifasi`, `so‘radi: ${ago(d.requestedAt)}`].filter(Boolean).join(' · ') })),
+      el('div', { className: 'item-actions' },
+        btn('✓ Ruxsat berish', () => approve(d), 'btn-small'),
+        btn('Rad etish', revoke(d), 'btn-text btn-small danger')))));
+    pendingList.hidden = !pending.length;
+  }
+
   function paintDevices() {
     list.replaceChildren(...(data.items.length ? data.items.map((d) => {
       const actions = [];
+      if (d.access === 'approved') {
+        if ((data.kassas || []).length && d.kind === 'computer') {
+          const sel = kassaSelect(d.kassaId);
+          sel.className = 'device-kassa';
+          sel.addEventListener('change', () => busy(sel, '…', async () => {
+            try {
+              await api(`/devices/${encodeURIComponent(d.id)}/kassa`, { method: 'PUT', body: { kassaId: sel.value } });
+              toast(sel.value ? `${d.name} → ${kassaName(sel.value)}: hisob va to‘lov cheklari shu kassa printeridan chiqadi.` : 'Kassadan ajratildi.');
+              await reload();
+            } catch (err) {
+              toast(err.message, 'error');
+            }
+          }));
+          actions.push(sel);
+        }
+        actions.push(btn('Ruxsatni bekor qilish', revoke(d), 'btn-text btn-small danger'));
+      } else if (d.access === 'revoked' || d.access === 'none') {
+        if (d.app !== 'browser' && d.access === 'revoked') actions.push(btn('Qayta ruxsat', () => approve(d), 'btn-ghost btn-small'));
+      }
       if (!d.station) actions.push(btn('Chek printeri qilish', setStation(d.id), d.kind === 'computer' ? 'btn-small' : 'btn-ghost btn-small'));
       actions.push(btn('Nomi', async (e) => {
         const name = prompt('Qurilma nomi (masalan: Kassa kompyuteri, Sardorning telefoni):', d.custom ? d.name : '');
@@ -99,9 +199,13 @@ export async function render(root) {
         el('span', { className: 'device-kind', textContent: KIND[d.kind] || '💻', ariaHidden: 'true' }),
         el('div', { className: 'item-main' },
           el('h3', {}, d.name,
+            d.access === 'approved' ? el('span', { className: 'role-badge is-ok', textContent: `✓ ruxsat${d.kassaId && kassaName(d.kassaId) ? ` · ${kassaName(d.kassaId)}` : ''}` })
+              : d.access === 'pending' ? el('span', { className: 'role-badge is-warn', textContent: `⏳ ruxsat kutmoqda · ${d.reqCode}` })
+                : d.access === 'revoked' ? el('span', { className: 'role-badge is-off', textContent: '✕ ruxsat bekor qilingan' })
+                  : data.lock?.enabled ? el('span', { className: 'role-badge is-off', textContent: 'ruxsatsiz' }) : '',
             d.station ? el('span', { className: 'role-badge is-cashier', textContent: '🖨 Chek printeri' }) : '',
             el('span', { className: `dot ${d.online ? 'is-on' : ''}`, title: d.online ? 'Onlayn' : 'Oflayn' })),
-          el('p', { className: 'muted', textContent: [d.custom ? d.auto : '', d.staffName && `${d.staffName}${ROLE[d.role] ? ` (${ROLE[d.role]})` : ''}`, d.pageLabel && `${d.pageLabel} sahifasi`].filter(Boolean).join(' · ') }),
+          el('p', { className: 'muted', textContent: [d.custom ? d.auto : '', d.appLabel, d.staffName && `${d.staffName}${ROLE[d.role] ? ` (${ROLE[d.role]})` : ''}`, d.pageLabel && `${d.pageLabel} sahifasi`].filter(Boolean).join(' · ') }),
           el('p', { className: 'small muted', textContent: d.online ? '● hozir onlayn' : `oxirgi marta: ${ago(d.lastSeenAt)}` })),
         el('div', { className: 'item-actions' }, ...actions));
     }) : [el('li', { className: 'empty', textContent: 'Hali hech bir qurilma yo‘q. Xodim telefonida yoki kassa kompyuterida ofitsiant/kassa sahifasiga kirsa, shu yerda paydo bo‘ladi.' })]));
@@ -116,6 +220,7 @@ export async function render(root) {
   }
 
   function paint() {
+    paintAccess();
     paintStatus();
     paintDevices();
     paintJobs();
@@ -234,6 +339,17 @@ export async function render(root) {
     }) : [el('li', { className: 'empty', textContent: 'Hali hech bir kompyuter yo‘q. Oqtosh Kassa dasturi (Setup.exe) o‘rnatilgan kompyuter yoqilganda shu yerda o‘zi paydo bo‘ladi.' })]));
   }
   pcReload();
+  // yangi ruxsat so'rovlari o'zi ko'rinsin (oyna ochiq bo'lsa — kutadi)
+  const sig = (x) => x.items.map((d) => `${d.id}:${d.access}:${d.reqCode}:${d.kassaId}`).join('|') + String(x.lock?.enabled);
+  const devTimer = setInterval(async () => {
+    if (!root.isConnected) return clearInterval(devTimer);
+    if (document.querySelector('dialog[open]')) return;
+    const fresh = await api('/devices').catch(() => null);
+    if (fresh && sig(fresh) !== sig(data)) {
+      data = fresh;
+      paint();
+    }
+  }, 8000);
   // ochiq turganda holat yangilanib turadi (sahifadan chiqilsa — to'xtaydi)
   const pcTimer = setInterval(() => (root.isConnected ? pcReload() : clearInterval(pcTimer)), 10_000);
 
@@ -241,6 +357,7 @@ export async function render(root) {
   root.append(
     pageHead('Qurilmalar', 'Xodimlar kirgan telefon va kompyuterlar. Printer ulangan kassa kompyuterini “chek printeri” qilib tanlang — ofitsiant va kassir telefondan bosgan cheklar o‘sha printerdan chiqadi.',
       btn('Yangilash', (e) => busy(e.currentTarget, '…', reload), 'btn-ghost')),
+    card('🔒 Qurilmalarga ruxsat', 'Kassa va ofitsiant sahifalari faqat siz ruxsat bergan kompyuter va telefonlarda ishlasin. Oqtosh dasturi yoki ilovasi ochilgan qurilma shu yerda so‘rov bo‘lib chiqadi — xodim nomi va qurilma turiga qarab ruxsat bering. Hammasiga ruxsat berib bo‘lgach, pastdagi tugmani yoqing. Yoqilgandan keyin yangi qurilma ekranida 4 xonali raqam chiqadi — shu raqamli so‘rovga ruxsat berasiz.', accessBox, pendingList),
     card('💻 Kompyuterlar (Oqtosh Kassa dasturi)', 'Dastur o‘rnatilgan kompyuterlarni shu yerdan o‘chirish yoki qayta yoqish mumkin. Kompyuter ekranida tanlangan vaqt (5 soniyadan 1 daqiqagacha) ogohlantirish chiqadi — xodim bekor qila oladi.', pcHead, pcList),
     card('Chek printeri', '', statusBox, el('div', { className: 'grid-2' }, paper.node, footer.node), el('div', { className: 'row' }, save)),
     card('Qurilmalar', '', list),

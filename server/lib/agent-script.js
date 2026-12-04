@@ -497,8 +497,9 @@ Say ('Versiya ' + $AgentVersion + ' | sayt: ' + $script:Site)
 while ($true) {
   if (Test-Path -LiteralPath $StopFile) { Say 'Yangi nusxa ishga tushdi - bu oyna yopiladi.' 'Yellow'; break }
   try {
-    if ($script:NeedScan -or ((Get-Date) - $script:LastScan).TotalMinutes -ge 30) { Do-Hello $true }
+    # avval cheklar (kutib turgan chek printer qidiruvini kutmasin), keyin qidiruv
     Do-Jobs
+    if ($script:NeedScan -or ((Get-Date) - $script:LastScan).TotalMinutes -ge 30) { Do-Hello $true }
     if ($script:Fails -gt 0) { Say 'Sayt bilan aloqa tiklandi.' 'Green' }
     $script:Fails = 0
     Set-Title ('ishlayapti - ' + $script:Printed + ' ta chek chiqdi')

@@ -27,11 +27,14 @@ export async function render(root) {
   const knownItems = new Set(menuItems.map((i) => i.id));
 
   // ── tahrir holati ──
+  // hali kassa yo'q bo'lsa ham bitta (asosiy) kassa qatori ko'rinadi — printer tanlash uchun
+  const withKassa = (list) => (list?.length ? list : [{ id: 'k1', name: 'Asosiy kassa', printerId: '', halls: [] }]).map((x) => ({ ...x, halls: [...(x.halls || [])] }));
   const st = {
     enabled: Boolean(k.enabled),
     stations: k.stations.map((s) => ({ ...s })),
     otherStationId: k.otherStationId || '',
     kassaPrinterId: k.kassaPrinterId || '',
+    kassas: withKassa(k.kassas),
     sources: { qr: k.sources?.qr !== false, staff: k.sources?.staff !== false, delivery: k.sources?.delivery !== false },
     catMap: {},
     itemMap: {},
@@ -141,7 +144,7 @@ export async function render(root) {
 
   /* ───────── 2. Printerlar ───────── */
   const printerList = el('ul', { className: 'item-list printer-list' });
-  const usage = (id) => [...st.stations.filter((s) => s.printerId === id).map((s) => s.name), ...(st.kassaPrinterId === id ? ['Kassa'] : [])];
+  const usage = (id) => [...st.stations.filter((s) => s.printerId === id).map((s) => s.name), ...st.kassas.filter((x) => x.printerId === id).map((x) => x.name)];
   function paintPrinters() {
     const ps = data.printers;
     printerList.replaceChildren(...(ps.length ? ps.map((p) => {
@@ -200,7 +203,7 @@ export async function render(root) {
               try {
                 await api(`/printers/${encodeURIComponent(p.id)}`, { method: 'DELETE' });
                 for (const s of st.stations) if (s.printerId === p.id) s.printerId = '';
-                if (st.kassaPrinterId === p.id) st.kassaPrinterId = '';
+                for (const x of st.kassas) if (x.printerId === p.id) x.printerId = '';
                 await reload();
               } catch (err) {
                 toast(err.message, 'error');
@@ -369,24 +372,68 @@ export async function render(root) {
     return el('label', { className: 'check' }, i, ` ${label}`);
   };
 
-  /* ───────── 4. Kassa printeri ───────── */
+  /* ───────── 4. Kassalar (har birining o'z chek printeri) ───────── */
+  // Bir nechta kassa: masalan pastda asosiy kassa, 2-etajda — o'z printeri. Kassa kompyuteri o'z kassasining printeridan
+  // chiqaradi (Qurilmalar'da biriktiriladi); ofitsiant telefondan — stol zali biriktirilgan kassaning printeridan.
   const kassaBox = el('div', { className: 'kassa-printer' });
+  const halls = () => data.halls || [];
+  const kid = () => `k${Math.random().toString(36).slice(2, 8)}`;
   function paintKassa() {
-    const sel = printerOptions(st.kassaPrinterId);
-    sel.firstChild.textContent = 'Brauzer orqali (“Qurilmalar” bo‘limidagi chek printeri)';
-    sel.addEventListener('change', () => {
-      st.kassaPrinterId = sel.value;
-      paintPrinters();
-      paintKassaNote();
+    const rows = st.kassas.map((x, i) => {
+      const name = el('input', { type: 'text', className: 'kassa-name', value: x.name, maxLength: 30, ariaLabel: 'Kassa nomi', placeholder: `Kassa ${i + 1}` });
+      name.addEventListener('input', () => { x.name = name.value; });
+      const sel = printerOptions(x.printerId);
+      sel.addEventListener('change', () => {
+        x.printerId = sel.value;
+        paintPrinters();
+      });
+      const chips = el('div', { className: 'filter-chips', style: 'flex-wrap: wrap' }, ...halls().map((h) => {
+        const on = x.halls.includes(h);
+        const other = st.kassas.find((y) => y !== x && y.halls.includes(h));
+        return el('button', {
+          type: 'button', ariaPressed: String(on), textContent: `${on ? '✓ ' : ''}${h}${other ? ` (${other.name})` : ''}`,
+          onclick: () => {
+            // bir zal — bitta kassaga
+            for (const y of st.kassas) y.halls = y.halls.filter((n) => n !== h);
+            if (!on) x.halls.push(h);
+            form.dispatchEvent(new Event('input', { bubbles: true }));
+            paintKassa();
+          },
+        });
+      }));
+      return el('li', { className: 'kassa-row' },
+        el('div', { className: 'row wrap align-center' },
+          el('strong', { textContent: i === 0 ? '★' : `${i + 1}.`, title: i === 0 ? 'Asosiy kassa — zali tanlanmagan stollar va yetkazish cheklari shu yerdan' : '' }),
+          name, sel,
+          st.kassas.length > 1 ? btn('O‘chirish', () => {
+            st.kassas.splice(i, 1);
+            form.dispatchEvent(new Event('input', { bubbles: true }));
+            paintKassa();
+            paintPrinters();
+          }, 'btn-ghost btn-small') : ''),
+        halls().length && st.kassas.length > 1 ? el('div', { className: 'stack-sm' },
+          el('p', { className: 'muted small', textContent: 'Qaysi zallar stollarining hisobi shu kassa printeridan chiqsin (ofitsiant telefondan bosganda):' }), chips) : '');
     });
-    kassaBox.replaceChildren(el('div', { className: 'field' }, el('label', { textContent: 'Hisob va to‘lov cheklari qaysi printerdan chiqsin' }), sel), kassaNote);
+    kassaBox.replaceChildren(
+      el('ul', { className: 'item-list kassa-list' }, ...rows),
+      el('div', { className: 'row wrap' },
+        btn('+ Kassa qo‘shish', () => {
+          st.kassas.push({ id: kid(), name: st.kassas.length ? `${st.kassas.length + 1}-kassa` : 'Asosiy kassa', printerId: '', halls: [] });
+          form.dispatchEvent(new Event('input', { bubbles: true }));
+          paintKassa();
+          kassaBox.querySelector('.kassa-row:last-child .kassa-name')?.select();
+        }, 'btn-ghost btn-small')),
+      kassaNote);
     paintKassaNote();
   }
   const kassaNote = el('p', { className: 'muted small' });
   function paintKassaNote() {
-    kassaNote.textContent = st.kassaPrinterId
-      ? 'Ofitsiant va kassir “🖨 Chek” bosganda va to‘lovdan keyin chek shu printerdan chiqadi. Kassa sahifasini ochiq qoldirish shart emas — dastur o‘zi chiqaradi.'
-      : 'Hozir cheklar “Qurilmalar” bo‘limida tanlangan kassa kompyuteri brauzeri orqali chiqadi (kassa sahifasi ochiq turishi kerak).';
+    const any = st.kassas.some((x) => x.printerId);
+    kassaNote.textContent = !any
+      ? 'Hozir cheklar “Qurilmalar” bo‘limida tanlangan kassa kompyuteri brauzeri orqali chiqadi (kassa sahifasi ochiq turishi kerak). Printer tanlasangiz — dastur o‘zi chiqaradi.'
+      : st.kassas.length > 1
+        ? 'Kassa kompyuteri qaysi kassaga tegishli ekanini “Qurilmalar” bo‘limida belgilang. Ofitsiant stol hisobini chiqarsa — stol zali biriktirilgan kassa printeridan chiqadi; boshqa hollarda ★ asosiy kassadan.'
+        : 'Ofitsiant va kassir “🖨 Chek” bosganda va to‘lovdan keyin chek shu printerdan chiqadi. Kassa sahifasini ochiq qoldirish shart emas — dastur o‘zi chiqaradi.';
   }
 
   /* ───────── 5. Qo'ng'iroq ───────── */
@@ -455,7 +502,9 @@ export async function render(root) {
       items: [...(k.skip?.items || []).filter((i) => !knownItems.has(i)), ...Object.keys(st.itemMap).filter((i) => st.itemMap[i] === SKIP)],
     };
     if (st.enabled && !stations.some((s) => s.on && s.printerId)) throw new Error('Kamida bitta tayyorlash joyiga printer tanlang (yoki oshxona cheklarini o‘chiring).');
-    const r = await api('/kitchen', { method: 'PUT', body: { enabled: st.enabled, stations, otherStationId: st.otherStationId, kassaPrinterId: st.kassaPrinterId, sources: st.sources, skip } });
+    const kassas = st.kassas.map((x, i) => ({ id: x.id, name: x.name.trim() || `Kassa ${i + 1}`, printerId: x.printerId, halls: x.halls }));
+    const r = await api('/kitchen', { method: 'PUT', body: { enabled: st.enabled, stations, otherStationId: st.otherStationId, kassas, sources: st.sources, skip } });
+    st.kassas = withKassa(r.kitchen.kassas);
     st.stations = r.kitchen.stations.map((s) => ({ ...s }));
     k.skip = r.kitchen.skip;
   }
@@ -501,7 +550,7 @@ export async function render(root) {
         src('qr', 'Mijoz QR orqali bergan buyurtma (ofitsiant qabul qilganda)'),
         src('staff', 'Ofitsiant yoki kassa o‘zi yozgan buyurtma'),
         src('delivery', 'Yetkazib berish (kassa qabul qilganda)'))),
-    card('Kassa printeri', 'Stol hisobi (oldindan chek) va to‘lov cheki.', kassaBox),
+    card('Kassalar va kassa printeri', 'Stol hisobi (oldindan chek) va to‘lov cheki. Bir nechta kassa bo‘lsa (masalan, 2-etajda ham), har biriga o‘z printeri.', kassaBox),
     bar.node);
 
   root.append(

@@ -461,6 +461,11 @@ dialog.k-dlg { width: min(520px, calc(100vw - 24px)); padding: 0; }
 .pos-line-note { display: block; margin-top: 2px; color: #ffcf9e; font-style: normal; font-size: 13px; font-weight: 600; }
 .pos-note-btn { min-width: 44px; height: 44px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--stone-deep); color: var(--muted); font: 600 14px var(--body); cursor: pointer; }
 .pos-note-btn.is-on { background: rgb(var(--warn-rgb) / .2); border-color: var(--warn); color: #ffcf9e; }
+.staff-app .pos-line .pos-line-btns { grid-area: note; justify-self: start; display: flex; gap: 6px; }
+.pos-taken-btn { min-width: 44px; height: 44px; padding: 0 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--stone-deep); color: var(--muted); font: 700 14px var(--body); cursor: pointer; white-space: nowrap; }
+.pos-taken-btn.is-on { background: rgb(var(--ok-rgb)); border-color: rgb(var(--ok-rgb)); color: #fff; }
+.staff-app .pos-line.is-taken { border-color: rgb(var(--ok-rgb) / .7); }
+.pos-line-taken { display: block; margin-top: 2px; color: #4ade80; font-style: normal; font-size: 13px; font-weight: 700; }
 .staff-app .pos-qty button { width: 44px; height: 44px; border-radius: 10px; font-size: 1.4rem; }
 .staff-app .pos-x { width: 36px; height: 36px; }
 .pos-comment-btn {
@@ -477,6 +482,8 @@ dialog.k-dlg { width: min(520px, calc(100vw - 24px)); padding: 0; }
 .pos-note-dlg .pos-chips { margin-bottom: 12px; }
 .pos-note-dlg .pos-note-input { width: 100%; margin-bottom: 14px; }
 .line-note { display: block; color: #ffcf9e; font-size: 13px; font-weight: 600; }
+/* "Olindi" — taom oldin olib ketilgan, oshxona qayta tayyorlamaydi */
+.line-taken { display: block; color: #4ade80; font-size: 13px; font-weight: 700; }
 @media (max-width: 1100px) and (min-width: 821px) {
   .staff-app .pos-body { grid-template-columns: minmax(0, 1fr) 340px; }
 }
@@ -751,6 +758,7 @@ body.staff-app {
   .pos-note-btn::before { content: '✎'; font-size: 1.05rem; }
   .pos-line.has-note .pos-note-btn::before { content: '✎'; }
   .pos-line-note { font-size: 12.5px; }
+  .pos-taken-btn { height: 38px; padding: 0 10px; font-size: 13px; }
 }
 
 /* ═══ "⋮ Amallar" — zakas oynasidagi amallar menyusi (ofitsiant va kassa) ═══ */
@@ -1086,6 +1094,7 @@ dialog.ta-dlg[open] { display: flex; flex-direction: column; }
   .pw-n { display: grid; min-width: 0; overflow-wrap: anywhere; }
   .pw-n small { color: var(--muted); font-size: 12.5px; }
   .pw-n .line-note { color: #a35a00; }
+  .pw-n .line-taken { color: #1a7f37; }
   .pw-s { display: grid; justify-items: end; gap: 1px; white-space: nowrap; }
   .pw-s b { font-weight: 600; font-variant-numeric: tabular-nums; }
   .pw-s small { color: #95a1b0; font-size: 11.5px; }
@@ -1098,7 +1107,9 @@ dialog.ta-dlg[open] { display: flex; flex-direction: column; }
   .pw-sums .pw-total { align-items: baseline; }
   .pw-sums .pw-total dt { color: var(--ink); font: 700 1.05rem var(--body); }
   .pw-sums .pw-total dd { font: 800 1.6rem/1.1 var(--body); color: var(--ink); }
-  .pw-keys { flex: none; display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 6px; padding: 6px 10px 10px; }
+  .pw-keys { flex: none; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 6px; padding: 6px 10px 10px; }
+  .pw-key.is-taken { font-size: .9rem; font-weight: 700; }
+  .pw-key.is-taken.is-on:not(:disabled) { background: #1f9d55; border-color: #1f9d55; color: #fff; }
   .pw-key { min-height: 54px; border: 1px solid #cdd6e1; border-radius: 10px; background: #f6f8fb; color: var(--ink); font: 600 1.5rem/1 var(--body); cursor: pointer; touch-action: manipulation; }
   .pw-key.is-num { font-size: 1.05rem; }
   .pw-key.is-del:not(:disabled) { color: #e5484d; }
@@ -1184,3 +1195,35 @@ body.staff-app .floor-table.mt.has-draft.has-pending::after { right: 26px; }
   body.staff-app .floor2.is-mison .fh-row { grid-template-columns: 44px auto; min-height: 48px; font-size: 13px; }
   body.staff-app .mt-grid { grid-template-columns: repeat(auto-fill, minmax(84px, 1fr)); }
 }
+
+/* Og'irlik yozish: Gramm / Kg / So'm (weight.js) */
+.w-box { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; margin-bottom: 6px; min-width: 0; }
+.w-seg { display: grid; grid-template-columns: repeat(auto-fit, minmax(0, 1fr)); gap: 4px; padding: 4px; border: 1px solid var(--line); border-radius: 14px; background: var(--plate-lo, rgb(255 255 255 / .04)); }
+.w-mode { min-height: 48px; border: 0; border-radius: 10px; background: none; color: var(--muted); font: 700 16px var(--body); cursor: pointer; }
+.w-mode.is-on { background: var(--cobalt, #2f6fd6); color: #fff; }
+.w-field { display: flex; align-items: center; gap: 10px; padding: 0 16px; border: 2px solid var(--cobalt, #2f6fd6); border-radius: 14px; background: var(--plate-lo, transparent); }
+.w-field { min-width: 0; }
+.w-field .w-input { flex: 1; width: 100%; min-width: 0; min-height: 60px; padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; outline: none; font: 800 1.9rem/1 var(--body) !important; font-variant-numeric: tabular-nums; color: var(--ink); }
+.w-suffix { color: var(--muted); font-weight: 700; font-size: 1.1rem; }
+.w-box .w-chips { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; margin: 0; }
+.w-box .w-chips .pos-chip { min-width: 0; padding-inline: 4px; justify-content: center; text-align: center; }
+.w-hint { margin: 0; min-height: 1.3em; font-weight: 600; color: var(--ink) !important; opacity: .8; }
+.qty-dialog .w-box { margin-top: 6px; }
+.w-box .w-chips.is-som { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+@media (max-width: 520px) { .w-box .w-chips.is-som { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+/* ekrandagi klaviatura (og'irlik va son yozish) */
+.w-input-area { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; min-width: 0; }
+.w-pad, .kp-keypad { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.w-key, .kp-key { min-height: 54px; border: 1px solid var(--line); border-radius: 10px; background: var(--plate-lo, rgb(255 255 255 / .05)); color: var(--ink); font: 700 1.45rem/1 var(--body); cursor: pointer; touch-action: manipulation; font-variant-numeric: tabular-nums; -webkit-user-select: none; user-select: none; }
+.w-key:active, .kp-key:active { background: var(--cobalt, #2f6fd6); color: #fff; }
+.w-key.is-fn, .kp-key.is-fn { color: var(--muted); font-size: 1.2rem; }
+@media (min-width: 760px) {
+  .staff-app dialog.pos-opts:has(.w-pad), .staff-app dialog.qty-dialog:has(.w-pad) { width: min(720px, calc(100vw - 24px)); }
+  .w-input-area { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; }
+  .w-box .w-input-area .w-chips, .w-box .w-input-area .w-chips.is-som { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+/* savatda sonini bosib yozish (dona) */
+.staff-app .pos-qty button.pos-qty-n { width: auto; min-width: 44px; padding: 0 6px; border: 1px dashed rgb(var(--accent-rgb) / .7); background: rgb(var(--accent-rgb) / .12); color: var(--ink); font: 700 16px/1 var(--body); font-variant-numeric: tabular-nums; }
+dialog.kp-count-dlg { width: min(400px, calc(100vw - 24px)); }
+dialog.kp-count-dlg .kp-keypad { margin: 10px 0 12px; }
+dialog.kp-count-dlg .pay-received { font: 800 1.7rem/1 var(--body); text-align: center; }

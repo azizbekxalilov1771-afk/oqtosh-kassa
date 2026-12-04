@@ -1,7 +1,7 @@
 {
   "name": "oqtosh-kassa",
   "productName": "Oqtosh Kassa",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "description": "Oqtosh restoran: kassa, ofitsiant, admin panel, owner hisobotlari, printerlar va server — bitta dasturda",
   "main": "main.js",
   "author": "Oqtosh Restoran",

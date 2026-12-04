@@ -12,7 +12,7 @@ import { getTables, publicTables, clearTablesMemory } from './tables.js';
 import { resetMisonLive } from './mison-live.js';
 import { getServiceConfig, saveServiceConfig } from './tabs.js';
 import { getDeliverySettings, saveDeliverySettings, deliveryOrigin, deliveryOpen } from './delivery.js';
-import { getMenuConfig, saveMenuConfig, allKgOn } from './menuconfig.js';
+import { getMenuConfig, saveMenuConfig, allKgOn, skipOf, hideUnitOn } from './menuconfig.js';
 import { getMenu, clearMenuMemory } from './menu.js';
 import { askAssistant, groqConfigured } from './assistant.js';
 import { getMenuDesign, saveMenuDesign, aiDesign } from './menudesign.js';
@@ -23,7 +23,8 @@ import { listOrdersForAdmin, acceptOrder, rejectOrder, retryMison, countPendingO
 import { listStaff, setRoleByPhone, setRoleById, countCustomers, renameCustomer, STAFF_ROLES } from './customers.js';
 import { listGuests, clearGuestHistory, deleteGuest, clearAllHistory } from './guests.js';
 import { listDevicesForAdmin, savePrinting, renameDevice, deleteDevice, testPrint, brandOf, getPrinting, printTableQr, getQrPrint } from './printing.js';
-import { kitchenForAdmin, saveKitchen, getKitchen, printKitchen } from './kitchen.js';
+import { setDeviceLock, approveDevice, revokeDevice, setDeviceKassa, forgetDeviceAccess } from './devicelock.js';
+import { kitchenForAdmin, saveKitchen, getKitchen, printKitchen, kassasOf } from './kitchen.js';
 import { agentStatus, askScan, listPrinters, addManualPrinter, updatePrinter, deletePrinter, testPrinter, newAgentKey, revokeAgent, recentAgentJobs, newPairCode } from './agent.js';
 import { listDesktops, commandDesktops, deleteDesktop } from './desktops.js';
 import { setupRing, disableRing, ringStatus } from './doorbell.js';
@@ -97,7 +98,7 @@ function guardHelper(admin, path, section, method, body) {
     throw new AppError(403, 'Bu bo‘lim sizga ochilmagan — super admin “Direktor va adminlar” bo‘limida ochib beradi.');
   };
   if (['me', 'media', 'overview'].includes(section)) return;
-  if (['admins', 'owners', 'pin-devices', 'launch-reset', 'test', 'telegram'].includes(section) || path === '/staff/pins') deny();
+  if (['admins', 'owners', 'pin-devices', 'launch-reset', 'test', 'telegram', 'device-lock'].includes(section) || path === '/staff/pins') deny();
   if (section === 'mison' && method !== 'GET') deny();
   if (section === 'menu' && path === '/menu/refresh') return; // menyuni yangilash — hamma
   const ok = admin.pages.some((p) => HELPER_API[p]?.includes(section));
@@ -332,7 +333,7 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         const categories = [...(menu.categories || []).filter((c) => used.includes(c)), ...used.filter((c) => !(menu.categories || []).includes(c))];
         return json({
           items: menu.items.map(({ id, name, price, category, weight, perKg, byWeight }) => ({ id, name, price, category, weight: weight || '', perKg: Boolean(perKg), byWeight: byWeight || null })),
-          config: { ...conf, allKg: allKgOn(conf), allKgSkip: conf.allKgSkip || [] }, categories,
+          config: { ...conf, allKg: allKgOn(conf), allKgSkip: skipOf(conf), hideUnit: hideUnitOn(conf) }, categories,
         });
       }
       // Stolga qo'yiladigan bosma menyu: Mison menyusi + restoran ma'lumoti + stollar (QR uchun)
@@ -614,9 +615,22 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
         return done(`desktop.${body?.action}`, r.sent.map((x) => x.name).join(', ') || '—', r);
       }
       if (section === 'desktops' && itemId && method === 'DELETE') return done('desktop.delete', itemId, await deleteDesktop(itemId));
+      // ── xodim qurilmalariga ruxsat (faqat ruxsat berilgan qurilmada kassa/ofitsiant ishlaydi) ──
+      if (path === '/device-lock' && method === 'PUT') {
+        const r = await setDeviceLock(body?.enabled === true);
+        return done(r.enabled ? 'device.lock.on' : 'device.lock.off', '', { lock: r });
+      }
       if (section === 'devices' && itemId) {
+        const action = path.split('/')[3] || '';
+        if (action === 'approve' && method === 'POST') return done('device.approve', `${itemId} ${body?.name || ''}`, await approveDevice(itemId, body || {}, admin));
+        if (action === 'revoke' && method === 'POST') return done('device.revoke', itemId, await revokeDevice(itemId));
+        if (action === 'kassa' && method === 'PUT') return done('device.kassa', `${itemId} → ${body?.kassaId || '—'}`, await setDeviceKassa(itemId, body?.kassaId));
+        if (action) return json({ error: 'Topilmadi' }, 404);
         if (method === 'PUT') return done('device.rename', itemId, await renameDevice(itemId, body?.name));
-        if (method === 'DELETE') return done('device.delete', itemId, await deleteDevice(itemId));
+        if (method === 'DELETE') {
+          forgetDeviceAccess(itemId);
+          return done('device.delete', itemId, await deleteDevice(itemId));
+        }
       }
 
       // ── Owner kirishi (hisobotlar sahifasi) ──
@@ -678,12 +692,12 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
 
       // ── tayyorlash joylari (oshxona printerlari) va printer dasturi ──
       if (path === '/kitchen' && method === 'GET') {
-        const [kitchen, printers, agent, ring, jobs, cfg] = await Promise.all([kitchenForAdmin(), listPrinters(), agentStatus(), ringStatus(), recentAgentJobs(20), getConfig()]);
-        return json({ kitchen, printers, agent, ring, jobs, posMode: cfg.posMode || 'mison', misonOn: posConfigured(cfg), agentVersion: AGENT_VERSION, projectId: env('FIREBASE_PROJECT_ID'), siteUrl: env('PUBLIC_SITE_URL').replace(/\/+$/, '') });
+        const [kitchen, printers, agent, ring, jobs, cfg, tables] = await Promise.all([kitchenForAdmin(), listPrinters(), agentStatus(), ringStatus(), recentAgentJobs(20), getConfig(), getTables().catch(() => ({ halls: [] }))]);
+        return json({ kitchen, printers, agent, ring, jobs, halls: publicTables(tables).halls.map((h) => h.name).filter(Boolean), posMode: cfg.posMode || 'mison', misonOn: posConfigured(cfg), agentVersion: AGENT_VERSION, projectId: env('FIREBASE_PROJECT_ID'), siteUrl: env('PUBLIC_SITE_URL').replace(/\/+$/, '') });
       }
       if (path === '/kitchen' && method === 'PUT') {
         const r = await saveKitchen(body || {});
-        return done('kitchen.save', `enabled=${r.enabled} stations=${r.stations.length} kassa=${r.kassaPrinterId || '—'}`, { kitchen: r });
+        return done('kitchen.save', `enabled=${r.enabled} stations=${r.stations.length} kassalar=${(r.kassas || []).length || (r.kassaPrinterId ? 1 : 0)}`, { kitchen: r });
       }
       // Har bir tayyorlash joyiga sinov cheki (shu bo'limning 2 ta taomi bilan)
       if (path === '/kitchen/test' && method === 'POST') {
@@ -715,7 +729,7 @@ function createAdminApiInner({ verifier: base = firebaseVerify } = {}) {
       if (section === 'printers' && !itemId && method === 'POST') return done('printer.add', body?.ip || '', await addManualPrinter(body || {}));
       if (section === 'printers' && itemId && path.split('/')[3] === 'test' && method === 'POST') {
         const k = await getKitchen();
-        const names = [...(k.stations || []).filter((x) => x.printerId === itemId).map((x) => x.name), ...(k.kassaPrinterId === itemId ? ['Kassa'] : [])];
+        const names = [...(k.stations || []).filter((x) => x.printerId === itemId).map((x) => x.name), ...kassasOf(k).filter((x) => x.printerId === itemId).map((x) => x.name)];
         return json(await testPrinter(itemId, { brand: await brandOf(), footer: (await getPrinting()).footer || '', station: names.join(', ') }));
       }
       if (section === 'printers' && itemId && !path.split('/')[3]) {

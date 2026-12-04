@@ -136,9 +136,9 @@ async function viewOrder(id, token = '') {
       el('p', { className: 'muted', textContent: `${ago(order.createdAt)} · ${order.customerName || 'Mijoz'}` },
         order.customerPhone ? el('span', {}, ' · ', el('a', { href: phoneHref(order.customerPhone), textContent: order.customerPhone })) : '')),
     el('ul', { className: 'order-lines big' }, order.items.map((i) => el('li', {},
-      el('span', {}, `${qtyText(i)} ${i.name}`, i.mods?.length ? el('small', { className: 'line-mods', textContent: modsLine(i.mods) }) : '', i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : ''),
+      el('span', {}, `${qtyText(i)} ${i.name}`, i.mods?.length ? el('small', { className: 'line-mods', textContent: modsLine(i.mods) }) : '', i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : '', i.taken ? el('small', { className: 'line-taken', textContent: '✓ olindi' }) : ''),
       el('span', { className: 'line-right' }, el('span', { textContent: formatPrice(i.sum) }),
-        editable ? el('button', { type: 'button', className: 'line-edit', ariaLabel: `${i.name} — ${i.unit === 'kg' ? 'og‘irligini' : 'sonini'} o‘zgartirish`, title: i.unit === 'kg' ? 'Og‘irligini o‘zgartirish' : 'Sonini o‘zgartirish', textContent: i.unit === 'kg' ? '⚖' : '✎', onclick: async () => {
+        editable ? el('button', { type: 'button', className: 'line-edit', ariaLabel: `${i.name} — ${i.noUnit ? 'miqdorini' : i.unit === 'kg' ? 'og‘irligini' : 'sonini'} o‘zgartirish`, title: i.noUnit ? 'Miqdorini o‘zgartirish' : i.unit === 'kg' ? 'Og‘irligini o‘zgartirish' : 'Sonini o‘zgartirish', textContent: i.unit === 'kg' && !i.noUnit ? '⚖' : '✎', onclick: async () => {
           const r = await qtyEditDialog(order, i);
           if (!r) return;
           poll();
@@ -281,8 +281,8 @@ async function viewTab(id) {
   // kompyuter/planshetda buyurtma oynasi chapda hisobdagi taomlarni ham ko'rsatadi (Mison kabi)
   const posInfo = { sent: tab.rounds, meta: { waiter: tab.waiterName || profile?.name || '', time: fmtTime(tab.openedAt), guests: tab.guests || 0, total: tab.total } };
   const addBtns = isOpen && can('order.create') ? el('div', { className: 'add-row' },
-    el('button', { type: 'button', className: 'btn btn-wide', textContent: '+ Buyurtma qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · qo‘shimcha`, target: 'tab', tabId: tab.id, allowTakeaway: tab.kind !== 'saboy', onDone: after, onActions: posActions, ...posInfo }) }),
-    tab.kind !== 'saboy' ? el('button', { type: 'button', className: 'btn btn-ghost btn-wide', textContent: '🥡 Saboy qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · saboy`, target: 'tab', tabId: tab.id, takeaway: true, allowTakeaway: true, onDone: after, onActions: posActions, ...posInfo }) }) : '') : '';
+    el('button', { type: 'button', className: 'btn btn-wide', textContent: '+ Buyurtma qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · qo‘shimcha`, target: 'tab', tabId: tab.id, allowTakeaway: tab.kind !== 'saboy', onDone: () => sentBack(tab.tableLabel), onActions: posActions, ...posInfo }) }),
+    tab.kind !== 'saboy' ? el('button', { type: 'button', className: 'btn btn-ghost btn-wide', textContent: '🥡 Saboy qo‘shish', onclick: () => openPos({ title: `${tab.tableLabel} · saboy`, target: 'tab', tabId: tab.id, takeaway: true, allowTakeaway: true, onDone: () => sentBack(tab.tableLabel), onActions: posActions, ...posInfo }) }) : '') : '';
   // rasmdagi pastki panel kabi: Amallar · Oshxonaga izoh · Chekka izoh
   const hasItems = tab.rounds.some((o) => o.status === 'qabul' && o.items.length);
   const actBar = el('div', { className: 'ta-bar' },
@@ -348,6 +348,15 @@ function listTab() {
 function goTab(tab) {
   if (location.hash === `#${tab}`) viewList();
   else location.hash = tab;
+}
+// Buyurtma yuborildi (yangi stol yoki qo'shimcha) — darhol "Stollar"ga qaytadi, tepada qisqa xabar
+function sentBack(label = '') {
+  poll();
+  goTab('stollar');
+  for (const old of document.querySelectorAll('.k-toast')) old.remove();
+  const t = el('div', { className: 'k-toast', role: 'status', textContent: `✓ ${label ? `${label}: ` : ''}oshxonaga yuborildi` });
+  document.body.append(t);
+  setTimeout(() => t.remove(), 3000);
 }
 function paintTabs(tab) {
   const tabs = $('#staff-tabs');
@@ -493,7 +502,7 @@ function callsBox() {
 
 async function viewTables() {
   const box = el('div', { className: 'floor' });
-  const newOrder = (t) => (can('order.create') ? openPos({ title: `${t.name} · yangi buyurtma`, target: 'table', tableId: t.id, allowTakeaway: true, meta: { waiter: profile?.name || '' }, onDone: (r) => { poll(); viewTab(r.tabId); } }) : alert('Buyurtma kiritishga ruxsatingiz yo‘q.'));
+  const newOrder = (t) => (can('order.create') ? openPos({ title: `${t.label || t.name} · yangi buyurtma`, target: 'table', tableId: t.id, allowTakeaway: true, meta: { waiter: profile?.name || '' }, onDone: () => sentBack(t.label || t.name) }) : alert('Buyurtma kiritishga ruxsatingiz yo‘q.'));
   // boshqa ofitsiant qarayotgan stol — kirib bo'lmaydi (kassir o'tkazadi)
   const others = (t) => Boolean(t.tab?.waiterId) && t.tab.waiterId !== `tg:${profile?.id}` && !can('table.others');
   const open = (t) => (others(t) ? alert(`${t.name}ga ${t.tab.waiterName || 'boshqa ofitsiant'} qarayapti. Kerak bo‘lsa kassir stolni sizga o‘tkazadi.`) : t.tab ? viewTab(t.tab.id) : newOrder(t));
@@ -559,7 +568,7 @@ async function viewTables() {
   listeners.add(paintAlerts);
   paintAlerts();
   app.replaceChildren(alerts, el('div', { className: 'view-head view-head-row' }, el('h1', { textContent: 'Stollar' }),
-    can('order.create') ? el('button', { type: 'button', className: 'btn btn-small', textContent: '🥡 Saboy buyurtma', onclick: () => openPos({ title: 'Saboy (olib ketish)', target: 'saboy', meta: { waiter: profile?.name || '' }, onDone: (r) => { poll(); viewTab(r.tabId); } }) }) : ''), box);
+    can('order.create') ? el('button', { type: 'button', className: 'btn btn-small', textContent: '🥡 Saboy buyurtma', onclick: () => openPos({ title: 'Saboy (olib ketish)', target: 'saboy', meta: { waiter: profile?.name || '' }, onDone: () => sentBack('Saboy') }) }) : ''), box);
   box.append(el('p', { className: 'muted', textContent: 'Yuklanmoqda…' }));
   await load();
 }

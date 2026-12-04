@@ -6,13 +6,14 @@ import { getTabForStaff, addTabLog } from './tabs.js';
 import { getOrderForStaff } from './orders.js';
 import { str } from './validate.js';
 import { noteStationIp } from './workplace.js';
-import { kassaPrinter, getKitchen } from './kitchen.js';
+import { kassaPrinter, getKitchen, kassasOf } from './kitchen.js';
 import { queueBill } from './agent.js';
 import { ringInfo, ring } from './doorbell.js';
 import { billFmt } from './receipt-settings.js';
 import { text } from './validate.js';
 import { env } from './env.js';
 import { getTables, publicTables } from './tables.js';
+import { accessView, getDeviceLock, deviceAccess } from './devicelock.js';
 
 // Qurilmalar va chek printeri.
 //  devices/{id}    — xodimlar kirgan brauzerlar (telefon, planshet, kompyuter). ID brauzerda saqlanadi
@@ -84,7 +85,8 @@ export async function touchDevice(request, staff, ip = '') {
 }
 
 const deviceView = (id, d, stationId, now = Date.now()) => ({
-  id, name: d.name || d.auto || 'Qurilma', auto: d.auto || '', custom: Boolean(d.name), kind: d.kind || 'computer',
+  ...accessView(d, now),
+  id, name: d.name || d.reqLabel || d.auto || 'Qurilma', auto: d.auto || '', custom: Boolean(d.name), kind: d.kind || 'computer',
   staffName: d.staffName || '', role: d.role || '', page: d.page || '', pageLabel: PAGES[d.page] || '',
   lastSeenAt: d.lastSeenMs ? new Date(d.lastSeenMs).toISOString() : '', online: now - (d.lastSeenMs || 0) < ONLINE_MS,
   station: id === stationId, lastPrintAt: d.lastPrintMs ? new Date(d.lastPrintMs).toISOString() : '',
@@ -125,10 +127,21 @@ export async function brandOf() {
   return { name: info.name || 'Restoran', phone: info.phone || loc.phone || '', address: loc.address || '' };
 }
 
-async function createJob(db, kind, data, by) {
+// Qaysi kassaning printeri: so'rov kelgan qurilma biriktirilgan kassa, aks holda stol zali (lib/kitchen.js kassaFor)
+// Kassa sahifasidan (kassa kompyuteri) — o'z kassasi yoki asosiy kassa; ofitsiant telefonidan — stol zalining kassasi.
+async function whereOf(request, data) {
+  const a = request ? await deviceAccess(request).catch(() => null) : null;
+  const fromKassa = String(request?.headers.get('x-oq-page') || '') === 'kassa';
+  return { kassaId: a?.kassaId || '', hall: fromKassa ? '' : data?.hall || data?.tableHall || '' };
+}
+
+async function createJob(db, kind, data, by, where = {}) {
   const printing = await getPrinting();
-  const kassa = await kassaPrinter();
-  if (kassa) return queueBill(kassa, kind, data, { brand: await brandOf(), footer: printing.footer || '', byName: by.name || '', number: Date.now().toString(36).slice(-4).toUpperCase() });
+  const kassa = await kassaPrinter(where);
+  if (kassa) {
+    const r = await queueBill(kassa, kind, data, { brand: await brandOf(), footer: printing.footer || '', byName: by.name || '', number: Date.now().toString(36).slice(-4).toUpperCase() });
+    return { ...r, kassa: kassa.kassaName || '' };
+  }
   if (!printing.stationId) throw new AppError(409, 'Chek printeri tanlanmagan. Admin panel → Qurilmalar bo‘limida asosiy kassa kompyuterini tanlang.');
   const now = Date.now();
   const job = {
@@ -159,24 +172,25 @@ async function ensureStation(db, request, staff) {
 export async function requestPrint(body, actor, { request, staff } = {}) {
   const db = await needDb();
   await ensureStation(db, request, staff).catch((e) => console.error('[printing] avto-printer:', e.message));
-  const r = await requestPrintJob(db, body, actor);
+  const r = await requestPrintJob(db, body, actor, request);
   if (await kassaPrinter()) return { ...r, self: false, agent: true };
   // shu qurilmaning o'zi printer — sahifa navbatni darhol oladi
   return { ...r, self: Boolean(request && deviceIdOf(request) && deviceIdOf(request) === (await getPrinting()).stationId) };
 }
 
-async function requestPrintJob(db, body, actor) {
+async function requestPrintJob(db, body, actor, request = null) {
   if (body?.tabId) {
     const tab = await getTabForStaff(String(body.tabId));
+    const where = await whereOf(request, tab);
     // yopilgan chek — to'lov chekining nusxasi (hisob cheki emas)
     if (tab.status === 'closed') {
       if (tab.cancelled || !tab.payment) throw new AppError(409, 'Bu chek to‘lovsiz yopilgan — chiqadigan to‘lov cheki yo‘q.');
-      const job = await createJob(db, 'paid', { ...tab, copy: true }, actor);
+      const job = await createJob(db, 'paid', { ...tab, copy: true }, actor, where);
       await addTabLog(tab.id, actor, 'print', `To‘lov cheki nusxasi chiqarildi · ${tab.total || 0} so‘m`);
       return job;
     }
     if (!tab.rounds.some((o) => o.status === 'qabul')) throw new AppError(409, 'Hisobda qabul qilingan buyurtma yo‘q — chekka chiqadigan narsa yo‘q.');
-    const job = await createJob(db, 'tab', tab, actor);
+    const job = await createJob(db, 'tab', tab, actor, where);
     // stollar sahifasida "chek chiqqan" rangi uchun
     await db.collection('tabs').doc(tab.id).update({ billPrintedAtMs: Date.now(), billPrintedByName: actor.name || '' }).catch(() => {});
     await addTabLog(tab.id, actor, 'print', `Hisob cheki chiqarildi · ${tab.total || 0} so‘m`);
@@ -184,7 +198,7 @@ async function requestPrintJob(db, body, actor) {
   }
   if (body?.orderId) {
     const order = await getOrderForStaff(String(body.orderId));
-    return createJob(db, 'order', order, actor);
+    return createJob(db, 'order', order, actor, await whereOf(request, order));
   }
   throw new AppError(400, 'Qaysi chek chiqarilishini tanlang.');
 }
@@ -196,8 +210,8 @@ export async function printDoc(kind, data, actor, { request, staff } = {}) {
   await ensureStation(db, request, staff).catch((e) => console.error('[printing] avto-printer:', e.message));
   const printing = await getPrinting();
   if (await kassaPrinter()) {
-    const r = await createJob(db, kind, data, actor);
-    return { printed: true, station: r.station, self: false, agent: true };
+    const r = await createJob(db, kind, data, actor, await whereOf(request, data));
+    return { printed: true, station: r.station, self: false, agent: true, kassa: r.kassa || '' };
   }
   if (!printing.stationId) return { printed: false, reason: 'printer tanlanmagan' };
   const r = await createJob(db, kind, data, actor);
@@ -246,8 +260,9 @@ export async function listDevicesForAdmin() {
     db.collection('print_jobs').orderBy('createdAtMs', 'desc').limit(60).get(),
   ]);
   const now = Date.now();
+  const order = { pending: 0, approved: 1, none: 2, revoked: 3 };
   const items = ds.docs.map((d) => deviceView(d.id, d.data(), printing.stationId, now))
-    .sort((a, b) => Number(b.station) - Number(a.station) || b.lastSeenAt.localeCompare(a.lastSeenAt));
+    .sort((a, b) => order[a.access] - order[b.access] || Number(b.station) - Number(a.station) || (b.lastSeenAt || b.requestedAt).localeCompare(a.lastSeenAt || a.requestedAt));
   const jobs = js.docs.map((d) => ({ id: d.id, ...d.data() }));
   // eski cheklarni tozalash (3 kundan oshgan)
   const old = jobs.filter((j) => now - j.createdAtMs > 3 * 86_400_000);
@@ -258,8 +273,11 @@ export async function listDevicesForAdmin() {
     byName: j.byName || '', createdAt: new Date(j.createdAtMs).toISOString(),
     status: j.status === 'new' && j.expiresAtMs <= now ? 'expired' : j.status, error: j.error || '',
   }));
+  const k = await getKitchen().catch(() => ({}));
   return {
     items,
+    lock: { enabled: Boolean((await getDeviceLock()).enabled) },
+    kassas: kassasOf(k).map((x) => ({ id: x.id, name: x.name })),
     printing: { stationId: printing.stationId, paper: printing.paper, footer: printing.footer },
     station: items.find((d) => d.station) || null,
     queue: recent.filter((j) => j.status === 'new').length,

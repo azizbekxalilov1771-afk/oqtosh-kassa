@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { AppError } from './env.js';
 import { getDb } from './firebase.js';
 import { readSetting, writeSetting } from './settings.js';
-import { getTables } from './tables.js';
+import { getTables, fixLabel, tableLabel } from './tables.js';
 import { tableKey } from './pos.js';
 import { callView } from './calls.js';
 import { liveItems, voidedItems, movedItems } from './items.js';
@@ -231,7 +231,7 @@ const roundView = (o) => ({
 
 export function tabView(id, tab, orders, { staff = false } = {}) {
   return {
-    id, number: tab.number || 0, status: tab.status, kind: tab.kind || 'table', tableLabel: `${(tab.tableLabels || []).join(' + ')}${tab.splitNo ? ` · ${tab.splitNo}-chek` : ''}`, tableIds: tab.tableIds || [], hall: tab.hall || '',
+    id, number: tab.number || 0, status: tab.status, kind: tab.kind || 'table', tableLabel: `${(tab.tableLabels || []).map((l) => fixLabel(l, tab.hall)).join(' + ')}${tab.splitNo ? ` · ${tab.splitNo}-chek` : ''}`, tableIds: tab.tableIds || [], hall: tab.hall || '',
     ...(tab.splitNo ? { splitNo: tab.splitNo, parentId: tab.parentId || '' } : {}),
     servicePct: tab.servicePct || 0, guests: tab.guests || 0, note: tab.note || '', ...tabTotals(tab, orders),
     discount: tab.discount ? { type: tab.discount.type, value: tab.discount.value, reason: tab.discount.reason || '', byName: tab.discount.byName || '' } : null,
@@ -335,7 +335,7 @@ export async function staffTableMap() {
     tables: h.tables.map((x) => {
       const t = byKey.get(`m${x.id}`);
       const splits = t ? open.filter((o) => o.parentId === t.id).length : 0; // shu stolning qo'shimcha cheklari
-      return { id: x.id, name: x.name, capacity: x.capacity || null, tab: t ? { ...tableTab(t), ...(splits ? { splits } : {}) } : null };
+      return { id: x.id, name: x.name, label: tableLabel(tables.halls, h, x), capacity: x.capacity || null, tab: t ? { ...tableTab(t), ...(splits ? { splits } : {}) } : null };
     }),
   }));
   // Mison'da yo'q (qo'lda yozilgan) stollardagi hisoblar

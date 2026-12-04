@@ -1,3 +1,4 @@
+import { weightBox } from './weight.js';
 import { el, api, formatPrice, modsLine } from './common.js';
 import { fmtTime } from './bill.js';
 
@@ -35,10 +36,14 @@ function chooseOptions(item) {
     for (const g of groups) for (const m of g.items) if (m.def > 0 && !m.off) picked.set(m.id, m.def);
     const dlg = el('dialog', { className: 'pos-opts' });
     const err = el('p', { className: 'form-error', hidden: true });
-    let weight = null;
-    if (item.byWeight) {
-      weight = el('input', { type: 'number', min: item.byWeight.min, step: item.byWeight.step, value: oneKg(item), inputMode: 'decimal', className: 'pos-kg' });
-    }
+    // tanlangan qo'shimchalar bilan 1 kg narxi (summa bilan yozilganda og'irlik shundan hisoblanadi)
+    const modItems = groups.flatMap((g) => g.items);
+    const extraOf = () => [...picked].reduce((sum, [id, q]) => {
+      const it = modItems.find((x) => x.id === id);
+      return sum + (it?.incl ? Math.max(0, q - (it.def || 0)) : q) * (it?.price || 0);
+    }, 0);
+    const all = Boolean(item.byWeight?.all); // "hamma mahsulot" rejimi — dona taom: Butun / Gramm / So'm
+    const weight = item.byWeight ? weightBox({ value: oneKg(item), priceOf: () => item.price + extraOf(), onEnter: () => add.click(), whole: all, max: all ? 999 : 50 }) : null;
     const groupNode = (g) => {
       const single = g.max === 1;
       const box = el('div', { className: 'pos-chips' });
@@ -57,6 +62,7 @@ function chooseOptions(item) {
               picked.set(m.id, 1);
             }
             paint();
+            weight?.refresh();
           },
         }, m.name, m.price ? el('small', { textContent: ` +${formatPrice(m.price)}` }) : '', m.off ? el('small', { textContent: ' · tugagan' }) : '');
       }));
@@ -80,19 +86,21 @@ function chooseOptions(item) {
       }
       const mods = [...picked].map(([id, qty]) => ({ id, qty }));
       let qty = 1;
+      let amount = 0;
       if (weight) {
-        qty = Math.round(Number(String(weight.value).replace(',', '.')) * 1000) / 1000;
-        if (!(qty >= item.byWeight.min)) {
-          err.textContent = `Eng kami ${item.byWeight.min} kg.`;
+        const r = weight.get();
+        if (r.error || !(r.qty >= item.byWeight.min)) {
+          err.textContent = r.error || `Eng kami ${item.byWeight.min} kg (${Math.round(item.byWeight.min * 1000)} g).`;
           err.hidden = false;
           return;
         }
+        ({ qty, amount } = r);
       }
-      done({ mods, qty });
+      done({ mods, qty, amount });
     });
     dlg.append(
       el('h3', { textContent: item.name }),
-      weight ? el('label', { className: 'pos-kg-row' }, el('span', { textContent: `Og‘irligi (kg) · 1 kg — ${formatPrice(item.price)}` }), weight) : '',
+      weight ? el('div', { className: 'pos-kg-row' }, el('span', { textContent: all ? `Miqdori · 1 ta — ${formatPrice(item.price)}` : `Og‘irligi · 1 kg — ${formatPrice(item.price)}` }), weight.node) : '',
       ...groups.map(groupNode), err,
       el('div', { className: 'row' }, add, el('button', { type: 'button', className: 'btn btn-ghost', textContent: 'Bekor', onclick: () => done(null) })));
     dlg.addEventListener('close', () => {
@@ -104,76 +112,39 @@ function chooseOptions(item) {
   });
 }
 
-// Og'irlikni istagancha yozish (0,75 / 2,3 kg …) yoki summa bilan ("100 000 so'mlik jiz" → og'irligi o'zi hisoblanadi).
+// Og'irlikni yozish: gramm (350), kg (0,35) yoki summa bilan ("100 000 so'mlik" → og'irligi o'zi hisoblanadi).
 // Natija — { qty, amount } (amount — summa bilan yozilganda, aynan shu summa olinadi) yoki null (bekor)
-const KG_QUICK = [0.25, 0.5, 0.75, 1, 1.5, 2, 2.5, 3];
-const SUM_QUICK = [50000, 100000, 150000, 200000];
-const money = (v) => String(Math.round(v)).replace(/\B(?=(\d{3})+(?!\d))/g, ' ');
-export function kgDialog(title, value, price = 0, amount = 0) {
+// opts.whole — dona taom ("hamma mahsulot" rejimi): "Butun" soni ham yoziladi; opts.max — eng ko'pi
+export function kgDialog(title, value, price = 0, amount = 0, { whole = false, max = 50 } = {}) {
   return new Promise((resolve) => {
     const dlg = el('dialog', { className: 'pos-opts pos-kg-dlg' });
-    const input = el('input', { type: 'text', inputMode: 'decimal', className: 'pos-kg pos-kg-input', autocomplete: 'off', ariaLabel: 'Og‘irligi, kg', value: String(value).replace('.', ',') });
-    const sum = el('input', { type: 'text', inputMode: 'numeric', className: 'pos-kg pos-sum-input', autocomplete: 'off', ariaLabel: 'Summa, so‘m', placeholder: 'masalan 100 000', value: amount ? money(amount) : '' });
-    const hint = el('p', { className: 'muted small pos-kg-hint', role: 'status' });
     const err = el('p', { className: 'form-error', role: 'alert', hidden: true });
-    let byAmount = amount || 0;
-    const kgOf = () => Math.round(Number(input.value.replace(/\s/g, '').replace(',', '.')) * 1000) / 1000;
-    const paint = () => {
-      const q = kgOf();
-      hint.textContent = !price ? '' : byAmount ? `${money(byAmount)} so‘mlik = ${String(q).replace('.', ',')} kg (1 kg — ${money(price)} so‘m)`
-        : q > 0 ? `${String(q).replace('.', ',')} kg = ${money(price * q)} so‘m` : '';
-    };
-    // summa yozilsa — og'irlik o'zi chiqadi; og'irlik qo'lda o'zgartirilsa — summa bekor
-    const fromSum = () => {
-      const a = Math.round(Number(sum.value.replace(/\D/g, '')));
-      byAmount = a > 0 && price > 0 ? a : 0;
-      if (byAmount) input.value = String(Math.round((byAmount / price) * 1000) / 1000).replace('.', ',');
-      paint();
-    };
-    sum.addEventListener('input', fromSum);
-    input.addEventListener('input', () => {
-      byAmount = 0;
-      sum.value = '';
-      paint();
-    });
     const done = (v) => {
       dlg.close();
       resolve(v);
     };
     const ok = el('button', { type: 'button', className: 'btn btn-wide', textContent: 'Tayyor' });
+    const w = weightBox({ value, amount, price, whole, max, onQuick: (r) => done(r), onEnter: () => ok.click(), onChange: () => { err.hidden = true; } });
     ok.addEventListener('click', () => {
-      const v = kgOf();
-      if (byAmount && byAmount < 1000) {
-        err.textContent = 'Summa eng kami 1 000 so‘m.';
+      const r = w.get();
+      if (r.error) {
+        err.textContent = r.error;
         err.hidden = false;
         return;
       }
-      if (!(v >= 0.01) || v > 50) {
-        err.textContent = 'Og‘irlikni 0,01 dan 50 kg gacha yozing (masalan: 0,75).';
-        err.hidden = false;
-        return;
-      }
-      done({ qty: v, amount: byAmount });
-    });
-    for (const x of [input, sum]) x.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') ok.click();
+      done(r);
     });
     dlg.append(
       el('h3', { textContent: title }),
-      el('label', { className: 'pos-kg-row' }, el('span', { textContent: 'Og‘irligi, kg' }), input),
-      el('div', { className: 'pos-chips' }, KG_QUICK.map((v) => el('button', { type: 'button', className: `pos-chip${v === value && !amount ? ' is-on' : ''}`, textContent: kg(v), onclick: () => done({ qty: v, amount: 0 }) }))),
-      price ? el('label', { className: 'pos-kg-row' }, el('span', { textContent: 'yoki summa bilan, so‘m (masalan: 100 000 so‘mlik)' }), sum) : '',
-      price ? el('div', { className: 'pos-chips pos-sum-chips' }, SUM_QUICK.map((a) => el('button', { type: 'button', className: 'pos-chip', textContent: `${money(a)} so‘mlik`, onclick: () => { sum.value = money(a); fromSum(); } }))) : '',
-      hint, err,
+      w.node, err,
       el('div', { className: 'row pos-kg-actions' }, ok, el('button', { type: 'button', className: 'btn btn-ghost', textContent: 'Bekor', onclick: () => done(null) })));
     dlg.addEventListener('close', () => {
       dlg.remove();
       resolve(null);
     });
     document.body.append(dlg);
-    paint();
     dlg.showModal();
-    input.select();
+    w.focus();
   });
 }
 
@@ -272,7 +243,8 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
   const grip = el('button', { type: 'button', className: 'pos-cart-grip', ariaExpanded: 'false', ariaLabel: 'Buyurtmani to‘liq ochish' },
     el('span', { className: 'pos-grip-bar', ariaHidden: 'true' }),
     el('span', { className: 'pos-grip-text' }));
-  const countOf = () => lines.reduce((s, l) => s + (l.kg ? 1 : l.qty), 0);
+  // "hamma mahsulot" rejimidagi butun son (2 ta non) — dona hisoblanadi, kasr (0,35) — bitta qator
+  const countOf = () => lines.reduce((s, l) => s + (l.kg && !(l.all && Number.isInteger(l.qty)) ? 1 : l.qty), 0);
   let gripTimer = 0;
   // dastak yozuvi: yopiq — nechta taom va jami summa, ochiq — "Yopish"
   const paintGrip = () => {
@@ -321,31 +293,50 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
 
   function paintCart() {
     if (wide) return paintCheck();
-    cartList.replaceChildren(...(lines.length ? lines.map((l) => el('li', { className: `pos-line${l.note ? ' has-note' : ''}` },
+    cartList.replaceChildren(...(lines.length ? lines.map((l) => el('li', { className: `pos-line${l.note ? ' has-note' : ''}${l.taken ? ' is-taken' : ''}` },
       el('div', { className: 'pos-line-main' }, el('strong', { textContent: l.name }), l.modNames ? el('small', { textContent: l.modNames }) : '',
         l.amount ? el('small', { className: 'pos-line-amount', textContent: `${formatPrice(l.amount)}lik` }) : '',
-        l.note ? el('em', { className: 'pos-line-note', textContent: `💬 ${l.note}` }) : ''),
-      el('button', { type: 'button', className: `pos-note-btn${l.note ? ' is-on' : ''}`, ariaLabel: `${l.name} — oshxonaga izoh`, title: 'Oshxonaga izoh', textContent: l.note ? '✎ Izohni o‘zgartirish' : '✎ Izoh', onclick: async () => {
-        const v = await noteDialog({ title: `${l.name} — oshxonaga izoh`, value: l.note || '' });
-        if (v === null) return;
-        l.note = v;
-        paintCart();
-      } }),
+        l.note ? el('em', { className: 'pos-line-note', textContent: `💬 ${l.note}` }) : '',
+        l.taken ? el('em', { className: 'pos-line-taken', textContent: '✓ Olindi — oshxona qayta tayyorlamaydi' }) : ''),
+      el('div', { className: 'pos-line-btns' },
+        el('button', { type: 'button', className: `pos-note-btn${l.note ? ' is-on' : ''}`, ariaLabel: `${l.name} — oshxonaga izoh`, title: 'Oshxonaga izoh', textContent: l.note ? '✎ Izohni o‘zgartirish' : '✎ Izoh', onclick: async () => {
+          const v = await noteDialog({ title: `${l.name} — oshxonaga izoh`, value: l.note || '' });
+          if (v === null) return;
+          l.note = v;
+          paintCart();
+        } }),
+        // "Olindi": taom oldin olib ketilgan (chek chiqmasdan) — oshxona chekida "OLINDI", qayta tayyorlanmaydi
+        el('button', { type: 'button', className: `pos-taken-btn${l.taken ? ' is-on' : ''}`, ariaPressed: String(Boolean(l.taken)), ariaLabel: `${l.name} — olindi (oshxona qayta tayyorlamaydi)`, title: 'Taom oldin olingan — oshxona qayta tayyorlamaydi', textContent: '✓ Olindi', onclick: () => {
+          l.taken = !l.taken;
+          paintCart();
+        } })),
       l.kg
         ? el('div', { className: 'pos-qty pos-qty-kgbox' },
-          el('button', { type: 'button', ariaLabel: 'Kamaytirish', textContent: '−', onclick: () => { l.amount = 0; l.qty = Math.max(l.min || l.step, Math.round((l.qty - l.step) * 1000) / 1000); paintCart(); } }),
-          el('button', { type: 'button', className: 'pos-qty-kg', ariaLabel: `${l.name} — og‘irligini yozish`, title: 'Og‘irligini yozish', textContent: kg(l.qty), onclick: async () => {
-            const v = await kgDialog(l.name, l.qty, l.price, l.amount || 0);
+          el('button', { type: 'button', ariaLabel: 'Kamaytirish', textContent: '−', onclick: () => {
+            l.amount = 0;
+            const q = Math.round((l.qty - l.step) * 1000) / 1000;
+            if (l.all && q <= 0) lines.splice(lines.indexOf(l), 1); // dona taom: 1 dan kamaytirilsa — olib tashlanadi
+            else l.qty = Math.max(l.min || l.step, q);
+            paintCart();
+          } }),
+          el('button', { type: 'button', className: 'pos-qty-kg', ariaLabel: `${l.name} — ${l.noUnit ? 'miqdorini' : 'og‘irligini'} yozish`, title: l.noUnit ? 'Miqdorini yozish' : 'Og‘irligini yozish', textContent: l.noUnit ? kgNum(l.qty) : kg(l.qty), onclick: async () => {
+            const v = await kgDialog(l.name, l.qty, l.price, l.amount || 0, { whole: l.all, max: l.all ? 999 : 50 });
             if (v === null) return;
             l.qty = v.qty;
             l.amount = v.amount || 0;
             paintCart();
             scrollCartEnd(l);
           } }),
-          el('button', { type: 'button', ariaLabel: 'Ko‘paytirish', textContent: '+', onclick: () => { l.amount = 0; l.qty = Math.min(50, Math.round((l.qty + l.step) * 1000) / 1000); paintCart(); } }))
+          el('button', { type: 'button', ariaLabel: 'Ko‘paytirish', textContent: '+', onclick: () => { l.amount = 0; l.qty = Math.min(l.all ? 999 : 50, Math.round((l.qty + l.step) * 1000) / 1000); paintCart(); } }))
         : el('div', { className: 'pos-qty' },
           el('button', { type: 'button', ariaLabel: 'Kamaytirish', textContent: '−', onclick: () => { l.qty -= 1; if (l.qty <= 0) lines.splice(lines.indexOf(l), 1); paintCart(); } }),
-          el('span', { textContent: l.qty }),
+          // sonini bosish — klaviatura bilan yozish (12, 20 …)
+          el('button', { type: 'button', className: 'pos-qty-n', ariaLabel: `${l.name} — sonini yozish`, title: 'Sonini yozish', textContent: l.qty, onclick: async () => {
+            const n = await countDialog({ title: l.name, value: l.qty });
+            if (!n) return;
+            l.qty = n;
+            paintCart();
+          } }),
           el('button', { type: 'button', ariaLabel: 'Ko‘paytirish', textContent: '+', onclick: () => { l.qty = Math.min(50, l.qty + 1); paintCart(); } })),
       el('span', { className: 'pos-line-sum', textContent: formatPrice(lineSum(l)) }),
       el('button', { type: 'button', className: 'pos-x', ariaLabel: 'Olib tashlash', textContent: '×', onclick: () => { lines.splice(lines.indexOf(l), 1); paintCart(); } })))
@@ -375,8 +366,8 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
     for (const o of sentRows) {
       for (const i of o.items) {
         rows.push(el('li', { className: `pw-line is-sent${o.status === 'yangi' ? ' is-wait' : ''}` }, ...pwLine({
-          q: i.unit === 'kg' ? kgNum(i.qty) : String(i.qty), name: i.name, sum: i.sum || 0, time: fmtTime(o.createdAt),
-          sub: [i.unit === 'kg' ? 'kg' : '', modsLine(i.mods), i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : '', o.status === 'yangi' ? 'tasdiqlanmagan' : '', o.takeaway ? '🥡 saboy' : ''],
+          q: kgNum(i.qty), name: i.name, sum: i.sum || 0, time: fmtTime(o.createdAt),
+          sub: [i.unit === 'kg' && !i.noUnit ? 'kg' : '', modsLine(i.mods), i.note ? el('small', { className: 'line-note', textContent: `💬 ${i.note}` }) : '', i.taken ? el('small', { className: 'line-taken', textContent: '✓ olindi' }) : '', o.status === 'yangi' ? 'tasdiqlanmagan' : '', o.takeaway ? '🥡 saboy' : ''],
         })));
       }
     }
@@ -384,8 +375,8 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
     for (const l of lines) {
       const on = l === selLine;
       rows.push(el('li', {}, el('button', { type: 'button', className: `pw-line is-new${on ? ' is-sel' : ''}`, ariaPressed: String(on), onclick: () => { selLine = on ? null : l; paintCheck(); } },
-        ...pwLine({ q: l.kg ? kgNum(l.qty) : String(l.qty), name: l.name, sum: lineSum(l), time: 'yangi',
-          sub: [l.kg ? 'kg' : '', l.modNames, l.amount ? `${formatPrice(l.amount)}lik` : '', l.note ? el('small', { className: 'line-note', textContent: `💬 ${l.note}` }) : '', saboy.checked ? '🥡 saboy' : ''] }))));
+        ...pwLine({ q: kgNum(l.qty), name: l.name, sum: lineSum(l), time: 'yangi',
+          sub: [l.kg && !l.noUnit ? 'kg' : '', l.modNames, l.amount ? `${formatPrice(l.amount)}lik` : '', l.note ? el('small', { className: 'line-note', textContent: `💬 ${l.note}` }) : '', l.taken ? el('small', { className: 'line-taken', textContent: '✓ olindi' }) : '', saboy.checked ? '🥡 saboy' : ''] }))));
     }
     if (!rows.length) rows.push(el('li', { className: 'pos-empty', textContent: 'Chek bo‘sh — o‘ngdan taom tanlang.' }));
     cartList.replaceChildren(...rows);
@@ -399,9 +390,9 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
     const l = selLine;
     const key = (txt, label, onclick, cls = '') => el('button', { type: 'button', className: `pw-key${cls ? ` ${cls}` : ''}`, textContent: txt, title: label, ariaLabel: label, disabled: !l, onclick });
     keys.replaceChildren(
-      key('123', l?.kg ? 'Og‘irligini yozish' : 'Sonini yozish', async () => {
+      key('123', l?.noUnit ? 'Miqdorini yozish' : l?.kg ? 'Og‘irligini yozish' : 'Sonini yozish', async () => {
         if (l.kg) {
-          const v = await kgDialog(l.name, l.qty, l.price, l.amount || 0);
+          const v = await kgDialog(l.name, l.qty, l.price, l.amount || 0, { whole: l.all, max: l.all ? 999 : 50 });
           if (!v) return;
           l.qty = v.qty;
           l.amount = v.amount || 0;
@@ -418,19 +409,23 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
         l.note = v;
         paintCheck();
       }),
+      key('✓ Olindi', 'Olindi — oshxona qayta tayyorlamaydi (chekda “OLINDI”)', () => {
+        l.taken = !l.taken;
+        paintCheck();
+      }, `is-taken${l?.taken ? ' is-on' : ''}`),
       key('×', 'Olib tashlash', () => {
         lines.splice(lines.indexOf(l), 1);
         paintCheck();
       }, 'is-del'),
       key('+', 'Ko‘paytirish', () => {
         l.amount = 0;
-        l.qty = Math.min(50, Math.round((l.qty + (l.kg ? l.step : 1)) * 1000) / 1000);
+        l.qty = Math.min(l.all ? 999 : 50, Math.round((l.qty + (l.kg ? l.step : 1)) * 1000) / 1000);
         paintCheck();
       }),
       key('−', 'Kamaytirish', () => {
         l.amount = 0;
         l.qty = Math.round((l.qty - (l.kg ? l.step : 1)) * 1000) / 1000;
-        if (l.qty < (l.kg ? Math.max(l.min || 0, l.step) : 1)) lines.splice(lines.indexOf(l), 1);
+        if (l.qty <= 0 || l.qty < (l.kg && !l.all ? Math.max(l.min || 0, l.step) : l.kg ? 0.01 : 1)) lines.splice(lines.indexOf(l), 1);
         paintCheck();
       }));
     sabBtn.classList.toggle('is-on', saboy.checked);
@@ -455,12 +450,12 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
       const paid = it?.incl ? Math.max(0, m.qty - (it.def || 0)) : m.qty;
       return s + paid * (it?.price || 0);
     }, 0);
-    const line = { id: item.id, name: item.name, price: item.price + extra, qty: pick.qty, mods: pick.mods, kg: Boolean(item.byWeight), min: item.byWeight?.min || 0, step: item.byWeight?.step || 0.1, modNames: pick.mods.map((m) => modItems.find((x) => x.id === m.id)?.name).filter(Boolean).join(', ') };
+    const line = { id: item.id, name: item.name, price: item.price + extra, qty: pick.qty, amount: pick.amount || 0, mods: pick.mods, kg: Boolean(item.byWeight), all: Boolean(item.byWeight?.all), noUnit: Boolean(item.byWeight?.noUnit), min: item.byWeight?.min || 0, step: item.byWeight?.step || 0.1, modNames: pick.mods.map((m) => modItems.find((x) => x.id === m.id)?.name).filter(Boolean).join(', ') };
     line.key = lineKey(line);
     // bir xil taom yana bosilsa — o'sha qatorga qo'shiladi (+1 dona yoki "hamma taom kg" rejimida +1 kg)
-    const same = (!line.kg || item.byWeight?.all) && lines.find((l) => l.key === line.key && !l.note);
+    const same = (!line.kg || item.byWeight?.all) && lines.find((l) => l.key === line.key && !l.note && !l.taken);
     if (same) {
-      same.qty = Math.min(50, Math.round((same.qty + (line.kg ? pick.qty : 1)) * 1000) / 1000);
+      same.qty = Math.min(line.all ? 999 : 50, Math.round((same.qty + (line.kg ? pick.qty : 1)) * 1000) / 1000);
       same.amount = 0;
     }
     else lines.push(line);
@@ -468,7 +463,7 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
     paintCart();
     scrollCartEnd(same || line);
     const now = same || line;
-    gripNote(`✓ ${item.name}${now.kg ? ` · ${kg(now.qty)}` : now.qty > 1 ? ` · ${now.qty} ta` : ''} — jami ${formatPrice(total())}`);
+    gripNote(`✓ ${item.name}${now.kg && !now.noUnit ? ` · ${kg(now.qty)}` : now.qty !== 1 ? ` · ${kgNum(now.qty)}${Number.isInteger(now.qty) ? ' ta' : ''}` : ''} — jami ${formatPrice(total())}`);
     navigator.vibrate?.(15);
   }
 
@@ -483,7 +478,7 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
     itemPic(i),
     el('span', { className: 'pos-item-name', textContent: i.name }),
     text ? el('span', { className: 'pos-item-cat', textContent: catOf(i) }) : '',
-    el('span', { className: 'pos-item-price', textContent: `${wide ? sumText(i.price) : formatPrice(i.price)}${i.byWeight ? ' /kg' : ''}` }),
+    el('span', { className: 'pos-item-price', textContent: `${wide ? sumText(i.price) : formatPrice(i.price)}${i.byWeight && !i.byWeight.all ? ' /kg' : ''}` }),
     i.available === false ? el('span', { className: 'pos-item-tag', textContent: 'stop' }) : i.options?.length ? el('span', { className: 'pos-item-tag', textContent: '+ tanlov' }) : '')) : [el('p', { className: 'muted', textContent: text ? 'Topilmadi.' : 'Bu kategoriyada taom yo‘q.' })]));
     list.scrollTop = 0;
   }
@@ -552,7 +547,7 @@ export async function openPos({ title, target, tabId = '', tableId = '', takeawa
     try {
       const r = await api('/api/staff/orders/new', {
         method: 'POST',
-        body: JSON.stringify({ target, tabId, tableId, takeaway: saboy.checked, comment: orderNote, items: lines.map((l) => ({ id: l.id, ...(l.amount ? { amount: l.amount } : { qty: l.qty }), mods: l.mods, ...(l.note ? { note: l.note } : {}) })) }),
+        body: JSON.stringify({ target, tabId, tableId, takeaway: saboy.checked, comment: orderNote, items: lines.map((l) => ({ id: l.id, ...(l.amount ? { amount: l.amount } : { qty: l.qty }), mods: l.mods, ...(l.note ? { note: l.note } : {}), ...(l.taken ? { taken: true } : {}) })) }),
       });
       close();
       onDone?.(r);
@@ -647,7 +642,8 @@ export function keypad(input, { onChange = () => {}, thousands = false } = {}) {
 export function countDialog({ title, value = 1, max = 50 }) {
   return new Promise((resolve) => {
     const dlg = el('dialog', { className: 'pay-dialog kp-count-dlg' });
-    const input = el('input', { type: 'text', inputMode: 'numeric', className: 'pay-received', value: String(value), ariaLabel: 'Soni' });
+    // sensorli ekranda telefon klaviaturasi chiqmaydi — pastda o'z klaviaturasi bor
+    const input = el('input', { type: 'text', inputMode: window.matchMedia?.('(pointer: coarse)').matches ? 'none' : 'numeric', className: 'pay-received', value: String(value), ariaLabel: 'Soni' });
     const err = el('p', { className: 'form-error', hidden: true });
     let result = null;
     const ok = el('button', { type: 'button', className: 'btn btn-pay btn-wide', textContent: 'Tayyor' });

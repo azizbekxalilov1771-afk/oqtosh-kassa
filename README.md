@@ -105,7 +105,8 @@ qaytishi bilan sahifa o‘zi yangilanadi.
 ## 4. Kirish
 
 - **Kassa / Ofitsiant / Kuryer / Ombor** — faqat **4 xonali PIN** (PIN'ni admin “Xodimlar” bo‘limida beradi).
-  Sahifalar admin saytida: `https://admin.oqtoshrestoran.uz/xodim/kassa.html`, `…/xodim/ofitsiant.html`.
+  Sahifalar admin saytida: `https://admin.oqtoshrestoran.uz/xodim/kassa.html`, `…/xodim/ofitsiant.html`
+  (oddiy brauzerda ochilmaydi — faqat shu dasturda va Android ilovalarda; admin cabinet → Qurilmalar'da ruxsat beradi).
 - **Admin panel** — Google yoki email + parol (ADMIN_EMAILS).
 - **Owner** — admin “Owner kirishi” bo‘limida ochgan email + parol.
 

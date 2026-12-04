@@ -371,7 +371,7 @@ export async function queueBill(printer, kind, data, { brand, footer, byName = '
   const title = kind === 'test' ? 'Sinov cheki' : kind === 'qr' ? `QR · ${data.label || ''}` : kind === 'order' ? `Buyurtma #${data.number}` : kind === 'paidorder' ? `To‘lov · yetkazish #${data.number}`
     : kind === 'shift' ? `${data.status === 'closed' ? 'Z' : 'X'}-hisobot · smena #${data.number}` : `${kind === 'paid' ? 'To‘lov' : 'Hisob'} · ${data.tableLabel || ''}`;
   const id = await queueAgentJob({
-    printerId: printer.id, kind, title, station: 'Kassa', byName, tabId: data?.id && (kind === 'tab' || kind === 'paid') ? data.id : '',
+    printerId: printer.id, kind, title, station: printer.kassaName || 'Kassa', byName, tabId: data?.id && (kind === 'tab' || kind === 'paid') ? data.id : '',
     data: billTicket({ kind, data, brand, footer, width: widthOf(printer), number, byName, fmt: await billFmt() }),
   });
   return { id, station: { name: printerView(printer.id, printer).name, online: await agentOnline() } };

@@ -1,6 +1,7 @@
 import { readSetting, writeSetting } from './settings.js';
 import { AppError } from './env.js';
 import { str } from './validate.js';
+import { fixLabel } from './seatlabel.js';
 
 // Chek ko'rinishi (admin → "Chek ko'rinishi"): oshxona cheki, kassa cheki (hisob/to'lov) va Mison'ga ketadigan izoh.
 //   settings/receipt: { kitchen: {...}, bill: {...}, mison: {...} }
@@ -126,7 +127,7 @@ export function misonComment(order, { tableFound = false, opts = RECEIPT_DEFAULT
   const showTable = !delivery && order.mode !== 'saboy' && (opts.table === 'always' || (opts.table === 'auto' && !tableFound));
   const parts = delivery
     ? [order.address?.landmark && `mo‘ljal: ${order.address.landmark}`]
-    : [order.takeaway || order.mode === 'saboy' ? 'SABOY' : '', showTable ? order.tableLabel || `Stol ${order.table}` : ''];
+    : [order.takeaway || order.mode === 'saboy' ? 'SABOY' : '', showTable ? fixLabel(order.tableLabel, order.tableHall) || `Stol ${order.table}` : ''];
   if (opts.number) parts.push(`sayt #${order.number}`);
   if (opts.waiter && order.byStaff && order.createdByName) parts.push(order.createdByName);
   parts.push(order.comment);

@@ -27,6 +27,8 @@ if (!app.requestSingleInstanceLock()) {
 }
 
 app.setAppUserModelId('uz.oqtoshrestoran.desktop');
+// Server dasturni taniydi: xodim sahifalari (kassa, ofitsiant…) faqat Oqtosh dasturi va ilovalarida ochiladi
+app.userAgentFallback = `${app.userAgentFallback} OqtoshDesktop/${app.getVersion()}`;
 const ICON = path.join(__dirname, 'app', 'icon.png');
 const PRELOAD = path.join(__dirname, 'preload.js');
 const APP_URL = pathToFileURL(path.join(__dirname, 'app')).href; // faqat shu papkadagi sahifalar "bosh oyna" huquqiga ega
@@ -467,6 +469,8 @@ function startAgent() {
     if (Notification.isSupported()) new Notification({ title: 'Printer dasturi uzildi', body: 'Admin panel → Tayyorlash joylari → “Oqtosh Kassa dasturini ulash” kodini qayta kiriting.', icon: ICON }).show();
   });
   agent.start();
+  // USB printer yordamchisi oldindan tayyor turadi — birinchi chek ham kutmasdan chiqadi
+  setTimeout(() => rawPrint?.warm?.(), 5000);
   if (cameraStore().state().nvrs.length) syncCamerasSoon(15_000);
 }
 
@@ -1017,6 +1021,7 @@ app.on('window-all-closed', () => {
 });
 app.on('before-quit', (e) => {
   quitting = true;
+  rawPrint?.stop?.();
   if (!serverStopped && (host.child || host.tunnel)) {
     e.preventDefault();
     stopServerThenQuit();

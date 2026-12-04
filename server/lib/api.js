@@ -1,10 +1,11 @@
+import crypto from 'node:crypto';
 import { AppError, envBool, env } from './env.js';
 import { pulse, pulseInfo, cached, ttlFor, serverPulseKey } from './pulse.js';
 import { json, readJson, rateLimit, errorResponse } from './http.js';
 import { str } from './validate.js';
 import { getConfig, clearConfigCache, staffSiteUrl } from './config.js';
 import { getMenu, publicMenu, clearMenuMemory } from './menu.js';
-import { getMenuConfig, staffKgItems, allKgOn } from './menuconfig.js';
+import { getMenuConfig, staffKgItems, allKgOn, hideUnitOn } from './menuconfig.js';
 import { setAvailable, clearOwnMemory } from './ownpos.js';
 import { getTables, publicTables } from './tables.js';
 import { kitchenBoard, markKitchenDone, tickKitchenItem } from './kitchenboard.js';
@@ -44,7 +45,8 @@ import { wageReport, getWageRates, saveWageRates } from './wages.js';
 import { listWorkers, saveWorker, addExpense, workerExpenses, deleteExpense } from './staffexp.js';
 import { callWaiter, openCalls, ackCall } from './calls.js';
 import { deleteOwnAccount } from './guests.js';
-import { touchDevice, printInfo, requestPrint, stationJobs, finishJob, printPaid, printDoc } from './printing.js';
+import { touchDevice, printInfo, requestPrint, stationJobs, finishJob, printPaid, printDoc, describeDevice } from './printing.js';
+import { requireDevice, deviceStatus, requestDeviceAccess } from './devicelock.js';
 import { getWorkplace, isWorkplaceIp, passwordLogin, pinLogin, PW_SESSION_HOURS } from './workplace.js';
 import { requireAgent, agentHello, agentJobs, agentFinish, pairWithCode } from './agent.js';
 import { saveAgentCameras } from './cameras.js';
@@ -65,8 +67,8 @@ const profileOut = async (c) => ({ ...publicProfile(c), ...(STAFF_ROLES.includes
 
 // scope: 'public' — mijozlar sayti (xodim API'lari yopiq, ular admin saytiga ko'chgan);
 //        'staff'  — admin saytidagi xodim sahifalari (/xodim/...) uchun; 'all' — lokal ishga tushirish va sinov
-const STAFF_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|oshxona)(\/|$)|^\/api\/auth\/password$/;
-const STAFF_SITE_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|oshxona|print-agent|desktop)(\/|$)|^\/api\/(auth\/(password|logout)|me|info|menu|delivery|health)$/;
+const STAFF_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|oshxona|device)(\/|$)|^\/api\/auth\/password$/;
+const STAFF_SITE_ROUTE = /^\/api\/(staff|kassa|kuryer|ombor|oshxona|print-agent|desktop|device)(\/|$)|^\/api\/(auth\/(password|logout)|me|info|menu|delivery|health)$/;
 
 // Buyurtma, stol hisobi, chaqiruv, smena, chek yoki yetkazishni o'zgartiradigan so'rovlar — muvaffaqiyatli
 // bo'lsa, xodim sahifalariga "yurak urishi" yuboriladi (ular faqat shunda yangilanadi; lib/pulse.js)
@@ -92,7 +94,32 @@ async function staffStop(actor, b) {
 // Oshxona uchun menyu: taom, kategoriya, holat (kim to'xtatgan)
 const kitchenMenu = (menu) => (menu.items || []).map((i) => ({ id: String(i.id), name: i.name, category: i.category || '', available: i.available !== false, kitchenStop: i.kitchenStop || null, price: i.price || 0 }));
 
+// Bir xil so'rov qayta kelsa (sekin internetda xodim sahifasi javob kelmay qolgan so'rovni qayta yuboradi —
+// X-Oq-Req bir xil) — ikkinchi marta bajarilmaydi: birinchisining javobi qaytariladi (buyurtma ikki marta tushmaydi).
+const REPLAY_MS = 10 * 60_000;
+const replays = new Map(); // kalit → { at, p: Promise<{ status, headers, body }> }
+function replayKey(request) {
+  const rid = request.headers.get('x-oq-req') || '';
+  if (!/^[\w-]{16,80}$/.test(rid)) return '';
+  const who = `${request.headers.get('cookie') || ''}|${request.headers.get('x-oq-session') || ''}|${request.headers.get('x-oq-device') || ''}`;
+  return crypto.createHash('sha256').update(`${who}|${request.method}|${new URL(request.url).pathname}|${rid}`).digest('hex');
+}
 export async function handleApi(request, opts = {}) {
+  const key = request.method !== 'GET' && request.method !== 'HEAD' ? replayKey(request) : '';
+  if (!key) return handleApiOnce(request, opts);
+  const now = Date.now();
+  if (replays.size > 3000) for (const [k, v] of replays) if (now - v.at > REPLAY_MS) replays.delete(k);
+  let hit = replays.get(key);
+  if (!hit || now - hit.at > REPLAY_MS) {
+    hit = { at: now, p: handleApiOnce(request, opts).then(async (res) => ({ status: res.status, headers: [...res.headers], body: await res.arrayBuffer() })) };
+    replays.set(key, hit);
+    hit.p.catch(() => replays.delete(key));
+  }
+  const r = await hit.p;
+  return new Response(r.status === 204 || r.status === 304 ? null : r.body.slice(0), { status: r.status, headers: r.headers });
+}
+
+async function handleApiOnce(request, opts = {}) {
   const res = await handleApiInner(request, opts);
   if (request.method !== 'GET' && res.status < 400) {
     const route = new URL(request.url).pathname;
@@ -187,6 +214,16 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
     }
 
     if (method !== 'GET') assertSameOrigin(request);
+
+    /* ───────── Xodim qurilmasiga ruxsat (cabinet → Qurilmalar) ───────── */
+    if (route === '/api/device' && method === 'GET') return json(await deviceStatus(request), 200, { 'Cache-Control': 'no-store' });
+    if (route === '/api/device' && method === 'POST') {
+      rateLimit(`device:${ip}`, 30, 10 * 60_000);
+      const b = await readJson(request, 2000).catch(() => ({}));
+      return json(await requestDeviceAccess(request, ip, { label: b?.label, describe: describeDevice }));
+    }
+    // ruxsat yoqilgan bo'lsa — xodim so'rovlari (PIN bilan kirish ham) faqat ruxsat berilgan qurilmadan
+    if (STAFF_ROUTE.test(route)) await requireDevice(request);
 
     /* ───────── Ochiq ma'lumot ───────── */
     if (route === '/api/site' && method === 'GET') {
@@ -381,7 +418,7 @@ async function handleApiInner(request, { ip = 'unknown', scope = 'all' } = {}) {
       if (route === '/api/staff/menu' && method === 'GET') {
         const [{ posError, ...menu }, conf] = await Promise.all([getMenu(), getMenuConfig()]);
         // hamma taom 1 kg dan (ofitsiant va kassa keyin istagancha o'zgartiradi)
-        return json({ ...menu, items: staffKgItems(menu.items, conf), allKg: allKgOn(conf) });
+        return json({ ...menu, items: staffKgItems(menu.items, conf), allKg: allKgOn(conf), hideUnit: hideUnitOn(conf) });
       }
       // kassa tavsiyalari: oxirgi 14 kunda eng ko'p sotilgan taomlar (10 daqiqa keshda)
       if (route === '/api/staff/menu/top' && method === 'GET') {

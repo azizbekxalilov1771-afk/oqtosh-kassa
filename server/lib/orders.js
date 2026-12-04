@@ -9,7 +9,7 @@ import { getRestaurantInfo } from './info.js';
 import { sendMessage, sendOrdersChat, escapeHtml, loginBot } from './telegram.js';
 import { randomToken, randomDigits, safeEqual } from './crypto.js';
 import { str, text } from './validate.js';
-import { getTables, hasTables, findTable, tableLabel } from './tables.js';
+import { getTables, hasTables, findTable, tableLabel, fixLabel } from './tables.js';
 import { attachToTable, noteTabActivity, openTabIds, closeTab, tabIdForTable, tabOrdersOf, attachStaffTable, openSaboyTab, loadOpenTab, moveTab, paymentOf, openSplitTab, getTabForStaff, newCheckNo, tabCheckNo, reopenTabState, tabWaiters, mergeTabs, bindTabToTable, setTabType, stateKey, assertTabOwner, addTabLog } from './tabs.js';
 import { liveItems, voidedItems, voidShare, roundQty, leftQty } from './items.js';
 import { shiftForPayment } from './shifts.js';
@@ -29,7 +29,7 @@ import { printKitchen, getKitchen, printKitchenNote } from './kitchen.js';
 export const STATUSES = { yangi: 'Ofitsiant kutilmoqda', qabul: 'Qabul qilindi', rad: 'Qabul qilinmadi', bekor: 'Bekor qilindi' };
 export const DELIVERY_STATUSES = { kutilmoqda: 'Tayyorlanmoqda', yolda: 'Kuryer yo‘lda', yetkazildi: 'Yetkazildi' };
 const statusLabel = (o) => (o.mode === 'delivery' && o.status === 'yangi' ? 'Tasdiqlash kutilmoqda' : o.mode === 'delivery' && o.status === 'qabul' ? DELIVERY_STATUSES[o.deliveryStatus] || STATUSES.qabul : STATUSES[o.status] || o.status);
-const fmtQty = (i) => (i.unit === 'kg' ? `${String(i.qty).replace('.', ',')} kg${i.byAmount ? ` (${formatPrice(i.byAmount)}lik)` : ''}` : `${i.qty} ×`);
+const fmtQty = (i) => (i.unit === 'kg' && !i.noUnit ? `${String(i.qty).replace('.', ',')} kg${i.byAmount ? ` (${formatPrice(i.byAmount)}lik)` : ''}` : `${String(i.qty).replace('.', ',')} ×${i.byAmount ? ` (${formatPrice(i.byAmount)}lik)` : ''}`);
 
 // Mison buyurtma holatlari (https://api.mison.uz/orders). Zalda kuryer bosqichlari bo'lmaydi; holat o'tkazib yuborilishi mumkin.
 export const MISON_STATUSES = {
@@ -71,7 +71,7 @@ async function nextNumber(db, day) {
 
 const iso = (ms) => (ms ? new Date(ms).toISOString() : '');
 // Stol nomi: Mison'dan tanlangan bo'lsa — Mison'dagidek ("Asosiy zal · Стол 5"), aks holda "Stol 5"
-export const labelOf = (o) => (o.mode === 'delivery' ? 'Yetkazib berish' : o.tableLabel || `Stol ${o.table}`);
+export const labelOf = (o) => (o.mode === 'delivery' ? 'Yetkazib berish' : fixLabel(o.tableLabel, o.tableHall) || `Stol ${o.table}`);
 
 // Mijoz tanlagan stol: Mison ro'yxatidan (tableId) yoki — Mison'da stollar bo'lmasa — qo'lda yozilgan raqam
 async function resolveTable(body) {
@@ -252,23 +252,30 @@ function parseItems(raw) {
       const amount = Math.round(Number(it.amount));
       if (!id || !Number.isFinite(amount) || amount < 1000 || amount > 1e8) throw new AppError(400, 'Summa noto‘g‘ri (eng kami 1 000 so‘m).');
       const note = str(it?.note, 120).replace(/\s+/g, ' ').trim();
-      const key = `${id}|a|${mods.map((m) => `${m.id}:${m.qty}`).join(',')}|${note}`;
-      merged.set(key, { id, mods, qty: 0, amount: (merged.get(key)?.amount || 0) + amount, ...(note ? { note } : {}) });
+      const taken = it?.taken === true;
+      const key = `${id}|a|${mods.map((m) => `${m.id}:${m.qty}`).join(',')}|${note}|${taken ? 't' : ''}`;
+      merged.set(key, { id, mods, qty: 0, amount: (merged.get(key)?.amount || 0) + amount, ...(note ? { note } : {}), ...(taken ? { taken } : {}) });
       continue;
     }
     const qty = Math.round(Number(it?.qty) * 1000) / 1000;
-    if (!id || !Number.isFinite(qty) || qty <= 0 || qty > 50) throw new AppError(400, 'Savatdagi miqdor noto‘g‘ri.');
+    if (!id || !Number.isFinite(qty) || qty <= 0 || qty > 999) throw new AppError(400, 'Savatdagi miqdor noto‘g‘ri.'); // chegara — checkQty (mijoz 50, xodim 999)
     // oshxonaga izoh (achchiqsiz, piyozsiz…) — izohi boshqa bo'lsa alohida qator
     const note = str(it?.note, 120).replace(/\s+/g, ' ').trim();
-    const key = `${id}|${mods.map((m) => `${m.id}:${m.qty}`).join(',')}|${note}`;
+    // taken — ofitsiant taomni oldin olib ketgan (chek chiqmasdan): oshxona chekida "OLINDI", qayta tayyorlanmaydi
+    const taken = it?.taken === true;
+    const key = `${id}|${mods.map((m) => `${m.id}:${m.qty}`).join(',')}|${note}|${taken ? 't' : ''}`;
     const cur = merged.get(key);
-    merged.set(key, { id, mods, qty: Math.min(50, Math.round(((cur?.qty || 0) + qty) * 1000) / 1000), ...(note ? { note } : {}) });
+    merged.set(key, { id, mods, qty: Math.min(999, Math.round(((cur?.qty || 0) + qty) * 1000) / 1000), ...(note ? { note } : {}), ...(taken ? { taken } : {}) });
   }
   return [...merged.values()];
 }
 
 // Qo'shimchalarni menyudagi guruh qoidalari bo'yicha tekshirish va narxni hisoblash
-function buildLine(m, { id, qty, mods, amount, note }) {
+// kgAll — asli dona taom, "hamma mahsulot" rejimida kasr/so'm bilan yozilgan (ombor va hisobotda 1 = 1 porsiya);
+// noUnit — chek va ekranlarda "kg" yozilmaydi (faqat miqdor)
+const kgFlags = (m) => ({ ...(m.byWeight?.all ? { kgAll: true } : {}), ...(m.byWeight?.noUnit ? { noUnit: true } : {}) });
+function buildLine(m, { id, qty, mods, amount, note, taken = false }) {
+  const tk = taken ? { taken: true } : {};
   const groups = m.options || [];
   const byId = new Map(groups.flatMap((g) => g.items.map((i) => [i.id, { g, i }])));
   for (const x of mods) if (!byId.has(x.id)) throw new AppError(409, `Menyu yangilangan — "${m.name}" qo‘shimchalarini qayta tanlang.`);
@@ -296,11 +303,10 @@ function buildLine(m, { id, qty, mods, amount, note }) {
     if (!(price > 0)) throw new AppError(409, `"${m.name}" narxi yo‘q.`);
     const q = Math.round((amount / price) * 1000) / 1000;
     if (q < m.byWeight.min - 1e-9) throw new AppError(400, `"${m.name}": eng kami ${m.byWeight.min} kg (${Math.ceil(price * m.byWeight.min)} so‘m).`);
-    if (q > 50) throw new AppError(400, `"${m.name}": juda ko‘p.`);
-    return { id, name: m.name, price, qty: q, sum: amount, unit: 'kg', byAmount: amount, ...(chosen.length ? { mods: chosen } : {}), ...(note ? { note } : {}) };
+    if (q > (m.byWeight.all ? 999 : 50)) throw new AppError(400, `"${m.name}": juda ko‘p.`);
+    return { id, name: m.name, price, qty: q, sum: amount, unit: 'kg', byAmount: amount, ...kgFlags(m), ...(chosen.length ? { mods: chosen } : {}), ...(note ? { note } : {}), ...tk };
   }
-  // kgAll — asli dona taom, "hamma taom 1 kg" rejimida kg bilan yozilgan (ombor va hisobotda 1 kg = 1 porsiya)
-  return { id, name: m.name, price, qty, sum: Math.round(price * qty), ...(m.byWeight ? { unit: 'kg', ...(m.byWeight.all ? { kgAll: true } : {}) } : {}), ...(chosen.length ? { mods: chosen } : {}), ...(note ? { note } : {}) };
+  return { id, name: m.name, price, qty, sum: Math.round(price * qty), ...(m.byWeight ? { unit: 'kg', ...kgFlags(m) } : {}), ...(chosen.length ? { mods: chosen } : {}), ...(note ? { note } : {}), ...tk };
 }
 
 // Mison /orders/calculate javobi: modifikatorlar o'z taomidan keyin is_modifier: true qatorlar bo'lib keladi
@@ -336,7 +342,8 @@ async function priceItems(wanted, cfg, { staff = false } = {}) {
   const missing = [];
   const off = [];
   const items = [];
-  for (const line of wanted) {
+  for (const w of wanted) {
+    const line = staff ? w : { ...w, taken: false }; // "olindi" — faqat xodim buyurtmasida
     const m = byId.get(line.id);
     if (!m) missing.push(line.id);
     else if (!m.available) off.push(m.name);
@@ -425,7 +432,7 @@ export async function createOrder(customer, body) {
 //   takeaway: true — stol hisobidagi saboy (mijoz o'zi bilan olib ketadi) → bu taomlarga xizmat foizi qo'shilmaydi
 const whereOfTab = (tab) => {
   const key = (tab.tableIds || [])[0] || '';
-  const label = (tab.tableLabels || [])[0] || '';
+  const label = fixLabel((tab.tableLabels || [])[0] || '', tab.hall); // eski "Kabina · Stol 3" → "Kabina 3"
   const mid = key.startsWith('m') ? key.slice(1) : '';
   return { table: label.replace(/^Stol\s+/i, '') || label, tableLabel: label, tableHall: tab.hall || '', ...(mid ? { misonTableId: /^\d+$/.test(mid) ? Number(mid) : mid } : {}) };
 };
@@ -849,7 +856,7 @@ export async function voidOrderItem(id, actor, { idx, qty, reason } = {}) {
   // kg taom: ko'rsatilgan og'irlik (ko'rsatilmasa — hammasi); dona — butun son
   const kgItem = item.unit === 'kg';
   const q = kgItem ? (qty === undefined || qty === null || qty === '' ? left : roundQty(Number(String(qty).replace(',', '.')) || 0)) : Math.round(Number(qty) || 1);
-  if (!(q > 0) || q > left) throw new AppError(400, kgItem ? `Ko‘pi bilan ${String(left).replace('.', ',')} kg olib tashlash mumkin.` : `Ko‘pi bilan ${left} ta olib tashlash mumkin.`);
+  if (!(q > 0) || q > left) throw new AppError(400, kgItem ? `Ko‘pi bilan ${String(left).replace('.', ',')}${item.noUnit ? '' : ' kg'} olib tashlash mumkin.` : `Ko‘pi bilan ${left} ta olib tashlash mumkin.`);
   const sum = voidShare(item, q);
   const now = Date.now();
   const items = o.items.map((x, k) => (k === i ? { ...x, voidQty: roundQty((x.voidQty || 0) + q), voids: [...(x.voids || []), { qty: q, sum, reason: why, byId: actor.id || '', byName: actor.name || '', atMs: now }] } : x));
@@ -862,7 +869,7 @@ export async function voidOrderItem(id, actor, { idx, qty, reason } = {}) {
   if (o.kitchenStations?.length && (await getKitchen()).enabled) await printKitchen({ ...order, items: [{ ...item, qty: q, sum, voidQty: 0, voids: [] }] }, id, { force: true, cancel: true });
   const cfg = await getConfig();
   const misonOpen = Boolean(o.misonOrderId) && !MISON_FINAL.has(o.misonStatusCode) && posConfigured(cfg);
-  await notify(() => sendOrdersChat(cfg, `➖ <b>#${o.number}</b> (${escapeHtml(labelOf(o))}): ${item.unit === 'kg' ? `${String(q).replace('.', ',')} kg` : `${q} ×`} ${escapeHtml(item.name)} olib tashlandi — ${escapeHtml(actor.name || 'kassa')}\nSabab: ${escapeHtml(why)}${misonOpen ? '\n⚠️ Mison kassasida ham olib tashlang.' : ''}`));
+  await notify(() => sendOrdersChat(cfg, `➖ <b>#${o.number}</b> (${escapeHtml(labelOf(o))}): ${item.unit === 'kg' && !item.noUnit ? `${String(q).replace('.', ',')} kg` : `${String(q).replace('.', ',')} ×`} ${escapeHtml(item.name)} olib tashlandi — ${escapeHtml(actor.name || 'kassa')}\nSabab: ${escapeHtml(why)}${misonOpen ? '\n⚠️ Mison kassasida ham olib tashlang.' : ''}`));
   return { order: staffView(id, order), misonOpen };
 }
 
@@ -890,15 +897,16 @@ export async function editOrderItem(id, actor, { idx, qty, amount, reason = '' }
   const unitPrice = Number(item.price) > 0 ? Number(item.price) : item.qty ? item.sum / item.qty : 0; // 1 kg narxi
   const raw = amt ? (unitPrice > 0 ? amt / unitPrice : 0) : Number(String(qty ?? '').replace(/\s/g, '').replace(',', '.'));
   const n = kgItem ? Math.round(raw * 1000) / 1000 : Math.round(raw);
-  if (!Number.isFinite(n) || n <= 0 || n > 100 || (kgItem && n < 0.01)) {
-    throw new AppError(400, kgItem ? 'Og‘irlikni kg da yozing (masalan: 1,25).' : 'Sonini yozing (1 dan 100 gacha). Butunlay olib tashlash — kassada.');
+  if (!Number.isFinite(n) || n <= 0 || n > (item.kgAll ? 999 : 100) || (kgItem && n < 0.01)) {
+    throw new AppError(400, item.noUnit ? 'Miqdorni yozing (masalan: 2 yoki 1,5).' : kgItem ? 'Og‘irlikni kg da yozing (masalan: 1,25).' : 'Sonini yozing (1 dan 100 gacha). Butunlay olib tashlash — kassada.');
   }
   if (n === left && !(amt && amt !== item.sum)) return { order: staffView(id, o), changed: false };
   const why = str(reason, 200);
   const cfg = await getConfig();
   const misonOpen = Boolean(o.misonOrderId) && !MISON_FINAL.has(o.misonStatusCode) && posConfigured(cfg);
-  // dona kamaydi — olib tashlash (hisobotda kim, nega ko'rinadi)
-  if (!kgItem && n < left) {
+  // dona kamaydi — olib tashlash (hisobotda kim, nega ko'rinadi; oshxonaga "BEKOR"). "Hamma mahsulot" rejimidagi
+  // dona taom butun sondan butun songa kamaysa (3 → 2 ta non) — ham shunday; kasr (1,5 → 1,2) — og'irlik to'g'rilanishi
+  if ((!kgItem || (item.kgAll && Number.isInteger(n) && Number.isInteger(left))) && n < left) {
     const r = await voidOrderItem(id, actor, { idx: i, qty: left - n, reason: why || `Soni to‘g‘rilandi: ${left} → ${n}` });
     return { ...r, changed: true };
   }
@@ -916,9 +924,11 @@ export async function editOrderItem(id, actor, { idx, qty, amount, reason = '' }
   await ref.update(patch);
   const order = { ...o, ...patch };
   if (o.tabId) await noteTabActivity(o.tabId, actor).catch(() => {});
-  // ko'paygan donalar — oshxonaga (yangi buyurtma kabi)
-  if (!kgItem) noteKitchen(order, await printKitchen({ ...order, items: [{ ...base, qty: n - left, sum: Math.round(unit * (n - left)) }] }, id, { source: 'staff' }));
-  const q = (v) => (kgItem ? `${String(v).replace('.', ',')} kg` : `${v} ta`);
+  // ko'paygan donalar — oshxonaga (yangi buyurtma kabi); "hamma mahsulot" rejimidagi dona taom ham (tortiladigani — yo'q)
+  // (qo'shilgani yangi — "olindi" belgisisiz, tayyorlansin)
+  const { taken: _tk, ...fresh } = base;
+  if ((!kgItem || item.kgAll) && n > left) noteKitchen(order, await printKitchen({ ...order, items: [{ ...fresh, qty: roundQty(n - left), sum: Math.round(unit * (n - left)) }] }, id, { source: 'staff' }));
+  const q = (v) => (kgItem ? `${String(v).replace('.', ',')}${item.noUnit ? '' : ' kg'}` : `${v} ta`);
   await notify(() => sendOrdersChat(cfg, `${kgItem ? '⚖️' : '➕'} <b>#${o.number}</b>${o.checkNo ? ` · chek #${o.checkNo}` : ''} (${escapeHtml(labelOf(o))}): ${escapeHtml(item.name)} ${q(left)} → ${q(n)} — ${escapeHtml(actor.name || '')}${why ? `\nSabab: ${escapeHtml(why)}` : ''}${misonOpen ? '\n⚠️ Mison kassasida ham o‘zgartiring.' : ''}`));
   return { order: staffView(id, order), misonOpen, changed: true };
 }
@@ -951,7 +961,7 @@ export async function splitTab(tabId, actor, { lines } = {}) {
       const left = leftQty(it);
       // kg taom ham qisman o'tadi (masalan, 2 kg dan 1 kg)
       const q = it.unit === 'kg' ? roundQty(qty) : Math.round(qty);
-      if (!(q > 0) || q > left) throw new AppError(400, `"${it.name}": ko‘pi bilan ${it.unit === 'kg' ? `${String(left).replace('.', ',')} kg` : `${left} ta`} o‘tkazish mumkin.`);
+      if (!(q > 0) || q > left) throw new AppError(400, `"${it.name}": ko‘pi bilan ${it.unit === 'kg' && !it.noUnit ? `${String(left).replace('.', ',')} kg` : `${String(left).replace('.', ',')} ta`} o‘tkazish mumkin.`);
       moved.push({ idx, q, sum: voidShare(it, q), item: o.items[idx] });
       it.movedQty = roundQty((it.movedQty || 0) + q);
     }
@@ -1069,7 +1079,7 @@ export async function kitchenNote(tabId, rawText, actor) {
 export async function tabHistory(tabId) {
   const tab = await getTabForStaff(String(tabId || ''));
   const orders = (await tabOrdersOf(tab.id)).sort((a, b) => (a.createdAtMs || 0) - (b.createdAtMs || 0));
-  const q = (i, n) => (i.unit === 'kg' ? `${String(Math.round(n * 1000) / 1000).replace('.', ',')} kg` : `${n} ta`);
+  const q = (i, n) => (i.unit === 'kg' && !i.noUnit ? `${String(Math.round(n * 1000) / 1000).replace('.', ',')} kg` : `${String(Math.round(n * 1000) / 1000).replace('.', ',')} ta`);
   const ev = [];
   for (const o of orders) {
     const list = (o.items || []).map((i) => `${q(i, i.qty)} ${i.name}`).join(', ');

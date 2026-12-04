@@ -8,18 +8,28 @@ const DEF = { step: 0.1, min: 0.1 };
 
 export const getMenuConfig = () => readSetting('menu_config', { weighted: {} });
 
-// "Hamma taom 1 kg dan" (ofitsiant va kassa) — SUKUT BO'YICHA O'CHIQ: kg faqat kilolik taomlarda, qolgani dona.
-// Admin panelda yoqilsa (allKgMode: 'all') — hamma taom kg; allKgSkip — dona qoladigan bo'limlar.
-export const allKgOn = (conf) => conf?.allKgMode === 'all';
+// "Hamma mahsulot" (ofitsiant va kassa): har taomning miqdori istagancha yoziladi — butun (2), gramm (350 g),
+// kg (0,35) yoki so'm bilan (50 000 so'mlik). Chek va ekranlarda birligi ("kg") ko'rinmaydi: "0,35 x Jiz", "2 x Non".
+// SUKUT BO'YICHA YOQILGAN (qtyMode yozilmagan bo'lsa); admin "Kg bilan sotiladigan" sahifasida o'chiradi.
+// allKgSkip — oddiy dona qoladigan bo'limlar (faqat admin qtyMode'ni saqlagandan keyin amal qiladi).
+export const allKgOn = (conf) => (conf?.qtyMode ? conf.qtyMode === 'all' : true);
+export const hideUnitOn = (conf) => conf?.hideUnit !== false;
+export const skipOf = (conf) => (conf?.qtyMode ? conf.allKgSkip || [] : []);
 
 // Kilolik taomni menyudan o'zi taniydi: Mison'da birligi kg, yoki nomida "kg / кг / kilo", yoki jiz.
 // Admin "Menyu (kg)" sahifasida istalganini qo'lda yoqadi/o'chiradi — o'sha ustun turadi.
 const KG_NAME = /(^|[^\p{L}])(kg|кг|kilo|кило|kilogramm?|килограмм?)(?![\p{L}])|jiz|жиз|жаз/iu;
 export const looksKg = (i) => Boolean(i.perKg) || KG_NAME.test(String(i.name || ''));
 export function staffKgItems(items, conf) {
-  if (!allKgOn(conf)) return items;
-  const skip = new Set(conf?.allKgSkip || []);
-  return items.map((i) => (i.byWeight || skip.has(i.category || '') ? i : { ...i, byWeight: { unit: 'kg', step: 0.1, min: 0.1, all: true } }));
+  const on = allKgOn(conf);
+  const hide = hideUnitOn(conf);
+  const skip = new Set(skipOf(conf));
+  return items.map((i) => {
+    if (i.byWeight) return hide ? { ...i, byWeight: { ...i.byWeight, noUnit: true } } : i;
+    if (!on || skip.has(i.category || '')) return i;
+    // asli dona taom: bosilganda 1, ± bilan 1 tadan; istagancha kasr (0,5) yoki so'm bilan ham
+    return { ...i, byWeight: { unit: 'kg', step: 1, min: 0.01, all: true, ...(hide ? { noUnit: true } : {}) } };
+  });
 }
 
 export function applyMenuConfig(items, conf) {
@@ -50,11 +60,12 @@ export async function saveMenuConfig(body) {
       weighted[id] = { on: Boolean(c.on), step: Math.round(step * 1000) / 1000 || DEF.step, min: Math.round(min * 1000) / 1000 || DEF.min };
     }
   }
-  const allKgMode = body?.allKg !== undefined ? (body.allKg ? 'all' : 'off') : allKgOn(prev) ? 'all' : 'off';
+  const qtyMode = body?.allKg !== undefined ? (body.allKg ? 'all' : 'off') : allKgOn(prev) ? 'all' : 'off';
   const allKgSkip = Array.isArray(body?.allKgSkip)
     ? [...new Set(body.allKgSkip.map((x) => String(x ?? '').trim().slice(0, 80)).filter(Boolean))].slice(0, 60)
-    : prev.allKgSkip || [];
-  return writeSetting('menu_config', { weighted, allKgMode, allKgSkip });
+    : skipOf(prev);
+  const hideUnit = body?.hideUnit !== undefined ? body.hideUnit !== false : hideUnitOn(prev);
+  return writeSetting('menu_config', { weighted, qtyMode, allKgMode: qtyMode, allKgSkip, hideUnit });
 }
 
 // Miqdor: oddiy taom — butun son; og'irlik bo'yicha — qadamga karrali, eng kami min, ko'pi bilan 50 kg.
@@ -62,9 +73,11 @@ export async function saveMenuConfig(body) {
 export function checkQty(item, qty, { staff = false } = {}) {
   if (staff && item.byWeight) {
     const q = Math.round(qty * 1000) / 1000;
-    if (!(q >= 0.01) || q > 50) throw new AppError(400, `"${item.name}": og‘irlikni 0,01 dan 50 kg gacha yozing.`);
+    const max = item.byWeight.all ? 999 : 50; // "hamma mahsulot" rejimida dona taom — ko'p bo'lishi mumkin (60 ta non)
+    if (!(q >= 0.01) || q > max) throw new AppError(400, item.byWeight.all ? `"${item.name}": miqdorni 0,01 dan ${max} gacha yozing.` : `"${item.name}": og‘irlikni 0,01 dan 50 kg gacha yozing.`);
     return q;
   }
+  if (qty > 50) throw new AppError(400, `"${item.name}": ko‘pi bilan 50.`);
   if (!item.byWeight) {
     if (!Number.isInteger(qty)) throw new AppError(400, `"${item.name}" faqat butun son bilan buyurtma qilinadi.`);
     return qty;
