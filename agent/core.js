@@ -133,22 +133,34 @@ function snmpName(ip, timeout = 700) {
   });
 }
 
+// Chekni printerga yuborish. Muhim: chek to'liq yozilgandan keyin "muvaffaqiyat" deyiladi.
+// Oldin 5s idle-timeout va 'close' hodisasiga tayangan edi: printer ulanishni yopmasa, chek chiqqan bo'lsa ham
+// "xato" deb belgilanardi (keyin qayta chiqardi yoki navbatni to'xtatardi).
 function sendNet(ip, port, data, timeout = 5000) {
   return new Promise((resolve, reject) => {
     const s = net.connect({ host: ip, port: port || 9100 });
-    let ok = false;
-    s.setTimeout(timeout, () => {
+    let settled = false;
+    const fail = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(t);
       s.destroy();
-      reject(new Error(`printer javob bermadi (${ip})`));
-    });
-    s.once('error', (e) => reject(new Error(`${e.code === 'ECONNREFUSED' ? 'printer ulanmadi' : e.code === 'EHOSTUNREACH' || e.code === 'ETIMEDOUT' ? 'printer topilmadi' : e.message} (${ip})`)));
+      reject(err);
+    };
+    const t = setTimeout(() => fail(new Error(`printer javob bermadi (${ip})`)), timeout + 5000);
+    s.once('error', (e) => fail(new Error(`${e.code === 'ECONNREFUSED' ? 'printer ulanmadi' : e.code === 'EHOSTUNREACH' || e.code === 'ETIMEDOUT' ? 'printer topilmadi' : e.message} (${ip})`)));
     s.once('connect', () => {
-      s.write(data, () => {
-        ok = true;
-        setTimeout(() => s.end(), 250);
+      s.setNoDelay(true);
+      s.write(data, (err) => {
+        if (err) return fail(err);
+        if (settled) return;
+        settled = true;
+        clearTimeout(t);
+        s.end();
+        setTimeout(() => s.destroy(), 1000); // printer FIN yuborgunicha kutmaymiz
+        resolve();
       });
     });
-    s.once('close', () => (ok ? resolve() : null));
   });
 }
 
