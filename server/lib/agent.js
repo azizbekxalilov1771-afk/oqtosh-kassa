@@ -26,9 +26,10 @@ import { env } from './env.js';
 
 const ONLINE_MS = 5 * 60_000;
 const PRINTER_SEEN_MS = 75 * 60_000;
-const KITCHEN_TTL = 20 * 60_000;
-const BILL_TTL = 30 * 60_000;
-const MAX_TRIES = 4;
+// Chek kechiksa ham chiqsin: muddat 12 soat, urinish cheksiz (orqaga qaytish bilan), faqat ogohlantirish 3-urinishdan keyin
+const KITCHEN_TTL = 12 * 3_600_000;
+const BILL_TTL = 12 * 3_600_000;
+const ALERT_TRIES = 3;
 const POLL = { ring: 120, active: 15, idle: 60 }; // soniya
 
 async function needDb() {
@@ -300,8 +301,10 @@ async function agentReply(db, status, agentId = LEGACY, isMain = true) {
   return {
     ok: true,
     ring: r ? r.url : '',
-    poll: r ? POLL.ring : POLL.active,
-    idlePoll: r ? POLL.ring : POLL.idle,
+    // Mahalliy rejimda (server shu kompyuterda) so'rov bepul va tez: chek 2 soniyada olinadi.
+    // Bulutda: "qo'ng'iroq" bo'lsa 120s (oqim orqali darhol keladi), aks holda 15s / bo'sh paytda 60s.
+    poll: localMode() ? 2 : r ? POLL.ring : POLL.active,
+    idlePoll: localMode() ? 2 : r ? POLL.ring : POLL.idle,
     scan: (status.scanAskMs || 0) > (status.scanAtMs || 0),
     probe: known.map((p) => ({ ip: p.ip, port: p.port || 9100 })).slice(0, 40),
     // server kompyuterida printer dasturi serverga to'g'ridan-to'g'ri (127.0.0.1) ulanadi — internet manziliga o'tkazilmaydi
@@ -461,7 +464,8 @@ export async function agentJobs(agent = { id: LEGACY, main: true }) {
   if (now - (status.lastSeenMs || 0) > 60_000) await statusRef(db, agent.id).set({ lastSeenMs: now }, { merge: true });
   const { live, mainId } = await liveAgents(db);
   live.add(agent.id);
-  const snap = await db.collection('agent_jobs').where('status', '==', 'new').limit(40).get();
+  // 40 emas, 300 ta: printeri o'chiq cheklar ro'yxatni to'ldirib, yangi cheklarni yo'lda to'sib qo'ymasin
+  const snap = await db.collection('agent_jobs').where('status', '==', 'new').limit(300).get();
   const jobs = snap.docs.map((d) => ({ id: d.id, ...d.data() }))
     .filter((j) => j.expiresAtMs > now && !(j.retryAfterMs > now))
     .sort((a, b) => a.createdAtMs - b.createdAtMs);
@@ -498,10 +502,17 @@ export async function agentFinish(jobId, body) {
   }
   const error = str(body?.error, 200) || 'printer javob bermadi';
   const tries = (j.tries || 0) + 1;
-  const final = body?.status === 'error' || tries >= MAX_TRIES || j.expiresAtMs <= now;
-  await ref.update(final ? { status: 'error', error, tries, doneAtMs: now } : { tries, error, retryAfterMs: now + 20_000 });
+  // Faqat dastur o'zi "bekor qil" desa to'xtaydi (masalan printer o'chirilgan). Qolgan holatda chek navbatda turadi
+  // va printer tiklanganda chiqadi: 5s, 10s, 20s, 40s, keyin har 60s.
+  const final = body?.status === 'error';
+  const wait = Math.min(60_000, 5_000 * 2 ** Math.min(tries - 1, 4));
+  await ref.update(final ? { status: 'error', error, tries, doneAtMs: now } : { tries, error, retryAfterMs: now + wait });
   await pref.set({ lastError: error, lastErrorMs: now }, { merge: true }).catch(() => {});
   if (final) await alertFailed(j, error);
+  else if (tries === ALERT_TRIES && !j.alertedAtMs) {
+    await ref.update({ alertedAtMs: now }).catch(() => {});
+    await alertFailed(j, error);
+  }
   return { ok: true, final };
 }
 

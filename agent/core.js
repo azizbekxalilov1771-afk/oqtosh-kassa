@@ -6,6 +6,7 @@
 // Tarmoqdagi printerlar 9100-port bo'yicha topiladi; USB (Windows) printerlarga RAW yoziladi (rawPrint orqali).
 // "Qo'ng'iroq" (Firebase Realtime Database, SSE) bo'lsa — chek darhol, bo'lmasa har 15/60 soniyada tekshiriladi.
 
+const fs = require('node:fs');
 const net = require('node:net');
 const dgram = require('node:dgram');
 const os = require('node:os');
@@ -25,6 +26,11 @@ function localIPv4() {
     }
   }
   return [...new Set(out)];
+}
+
+// Chiqqan cheklar ro'yxati diskda: dastur qayta ishga tushsa ham bir chek ikki marta chiqmaydi
+function loadDone(file) {
+  try { return Object.entries(JSON.parse(fs.readFileSync(file, 'utf8'))); } catch { return []; }
 }
 
 const subnetOf = (ip) => ip.split('.').slice(0, 3).join('.');
@@ -172,7 +178,8 @@ class Agent extends EventEmitter {
     this.ringUrl = '';
     this.ringAbort = null;
     this.wake = null;
-    this.done = new Map();
+    this.stateFile = opts.stateFile || '';
+    this.done = new Map(loadDone(this.stateFile));
     this.needScan = true;
     this.retrySoon = false;
   }
@@ -217,8 +224,8 @@ class Agent extends EventEmitter {
       this.ringUrl = ring;
       this.listenRing();
     }
-    if (r.poll) this.poll = Math.max(5, Number(r.poll));
-    if (r.idlePoll) this.idlePoll = Math.max(5, Number(r.idlePoll));
+    if (r.poll) this.poll = Math.max(1, Number(r.poll));
+    if (r.idlePoll) this.idlePoll = Math.max(1, Number(r.idlePoll));
     if (Array.isArray(r.probe)) this.probe = r.probe;
     if (r.scan) this.needScan = true;
     const local = /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/.test(this.site);
@@ -285,6 +292,7 @@ class Agent extends EventEmitter {
         return { report: this.api('POST', `/api/print-agent/jobs/${encodeURIComponent(j.id)}`, { status: 'retry', error: e.message }).catch(() => {}) };
       }
       this.done.set(j.id, Date.now());
+      this.saveDone();
       this.setState({ printed: this.state.printed + 1, lastJobAt: Date.now() });
       this.log(`Chiqdi: ${j.title} → ${where}`, 'ok');
     }
@@ -311,6 +319,15 @@ class Agent extends EventEmitter {
     await Promise.allSettled(reports);
     if (this.done.size > 400) for (const [k, t] of this.done) if (Date.now() - t > 12 * 3_600_000) this.done.delete(k);
     if (this.needScan || Date.now() - this.state.lastScanAt > 30 * 60_000) this.scanLater();
+  }
+
+  saveDone() {
+    if (!this.stateFile) return;
+    try {
+      const obj = Object.fromEntries([...this.done].slice(-2000));
+      fs.writeFileSync(`${this.stateFile}.tmp`, JSON.stringify(obj));
+      fs.renameSync(`${this.stateFile}.tmp`, this.stateFile);
+    } catch { /* keyingi chekda qayta urinadi */ }
   }
 
   scanLater() {
@@ -419,7 +436,7 @@ class Agent extends EventEmitter {
       }
       if (!this.state.running) break;
       const idle = Date.now() - (this.state.lastJobAt || this.startedAt || Date.now()) > 15 * 60_000;
-      const sec = fails ? Math.min(60, 5 * fails) : this.retrySoon ? 20 : this.state.ring ? this.poll : idle ? this.idlePoll : this.poll;
+      const sec = fails ? Math.min(60, 5 * fails) : this.retrySoon ? 5 : this.state.ring ? this.poll : idle ? this.idlePoll : this.poll;
       await this.wait(sec);
     }
   }

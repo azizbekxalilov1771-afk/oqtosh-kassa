@@ -446,6 +446,7 @@ function startAgent() {
   tray?.setToolTip(key ? 'Oqtosh Kassa — printer dasturi' : 'Oqtosh Kassa (printer ulanmagan)');
   if (!key) return;
   agent = new Agent({
+    stateFile: path.join(userDir, 'printed-jobs.json'),
     site: siteUrl(),
     key,
     listWinPrinters: async () => (await windowsPrinters()).map((p) => ({ name: p.name, driver: p.options?.['printer-make-and-model'] || p.description || '' })),
